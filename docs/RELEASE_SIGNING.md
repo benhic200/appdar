@@ -12,3 +12,5 @@ The release job is manual-only, restricted to the default branch, and uses the p
 A base64 encoding is not encryption: treat the encoded key exactly like the original. Google Play App Signing may re-sign the distributed APK with a separate app signing key, so a locally signed APK may not install over a Play-installed copy.
 
 Local signing using local.properties remains supported.
+
+Security note: GitHub Actions secrets are not exposed to public repository visitors, but authorized workflow code can read them. Prefer local signing if you do not need CI signing. If configured, restrict the environment to the reviewed default branch, require approval when possible, protect that branch, and keep a separate upload key. Actions are pinned to verified official commit SHAs; the release workflow checks regional artifact provenance before signing. Never grant signing secrets to pull request builds.

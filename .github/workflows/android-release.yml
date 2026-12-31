@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'
@@ -37,8 +37,24 @@ jobs:
           fi
           test -x "$SDK_MANAGER"
           "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - name: Confirm trusted regional pack run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACK_RUN_ID: ${{ inputs.regional_pack_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PACK_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACK_RUN_ID" | python3 -c '
+          import json, os, sys
+          run = json.load(sys.stdin)
+          assert run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"], "Unexpected source repository"
+          assert run["head_branch"] == "appdar-regional-packs", "Unexpected source branch"
+          assert run["path"] == ".github/workflows/regional-packs.yml", "Unexpected source workflow"
+          assert run["status"] == "completed" and run["conclusion"] == "success", "Pack run not successful"
+          print("Verified regional pack workflow provenance")
+          '
       - name: Fetch regional snapshots
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.regional_pack_run_id }}
@@ -87,7 +103,7 @@ jobs:
           "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
           jarsigner -verify app/build/outputs/bundle/release/app-release.aab
           sha256sum app/build/outputs/apk/release/app-release.apk app/build/outputs/bundle/release/app-release.aab > SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Appdar-signed-release
           path: |
@@ -96,7 +112,7 @@ jobs:
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: OSM-regional-branch-packs
           path: data/src/main/assets/branch-packs/*.json.gz

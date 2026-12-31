@@ -398,7 +398,10 @@ class NearbyBranchFinder @Inject constructor(
 
     suspend fun diagnosticsSummary(): String = withContext(Dispatchers.IO) {
         val assets = context.assets.list("branch-packs")?.toSet().orEmpty()
-        listOf(Region.UK, Region.US, Region.AU, Region.NZ).joinToString("\n") { region ->
+        val reports = mutableListOf<String>()
+        // regionCount is a suspend Room query. Use a coroutine-compatible loop,
+        // rather than the non-suspending transform of joinToString.
+        for (region in listOf(Region.UK, Region.US, Region.AU, Region.NZ)) {
             val packed = when {
                 "${region.name}.json.gz" in assets -> "bundled gzip"
                 "${region.name}.json" in assets -> "bundled JSON"
@@ -407,8 +410,9 @@ class NearbyBranchFinder @Inject constructor(
             val count = regionCount(region)
             val source = diagnosticPrefs.getString("source_${region.name}", null)
                 ?: if (count > 0) "source not recorded (existing cache)" else "not imported"
-            "${region.name}: $packed | $count cached | $source"
+            reports.add("${region.name}: $packed | $count cached | $source")
         }
+        reports.joinToString("\n")
     }
 
     fun reportInitialLocation(available: Boolean?) {
