@@ -18,6 +18,7 @@ import com.benhic.appdar.data.local.settings.WidgetTheme
 import com.benhic.appdar.data.repository.BusinessAppRepository
 import com.benhic.appdar.feature.widget.di.WidgetEntryPoint
 import com.benhic.appdar.feature.widgetlist.NearbyAppsWidgetListService
+import com.benhic.appdar.feature.widgetlist.LaunchProxyActivity
 import com.benhic.appdar.feature.widgetlist.WidgetClickReceiver
 import com.benhic.appdar.feature.widgetlist.di.WidgetListEntryPoint
 import com.benhic.appdar.feature.widgetlist.util.AppIconLoader
@@ -311,8 +312,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             try {
             lastUpdateMs[appWidgetId] = now
             val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
-            val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
-            val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
+            // The minimum width and height can refer to different orientations.
+            val landscape = context.resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+            val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
+            val minWidthDp = if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minWidth) else minWidth
+            val minHeightDp = if (landscape) minHeight else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minHeight)
             Log.d(TAG, "updateAppWidget id=$appWidgetId minWidth=${minWidthDp}dp minHeight=${minHeightDp}dp")
 
             if (minWidthDp < THRESHOLD_1X1_WIDTH_DP) {
@@ -325,6 +331,16 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manufacturer = Build.MANUFACTURER.lowercase(java.util.Locale.ROOT)
+                val legacyLauncher = manufacturer in setOf("xiaomi", "redmi", "poco")
+                val explicitGrid = appWidgetManager.getAppWidgetInfo(appWidgetId)?.provider?.className ==
+                    NearbyAppsWidgetProviderGrid::class.java.name
+                // Use native scrolling for tall list widgets; preserve explicit grid and MIUI fallback.
+                if (!legacyLauncher && !explicitGrid && minWidthDp > THRESHOLD_NANO_MAX_DP &&
+                    minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP) {
+                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp, scrollable = true)
+                    return
+                }
                 when {
                     minWidthDp <= THRESHOLD_NANO_MAX_DP ->
                         if (minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP)
@@ -601,7 +617,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             columnCount: Int,
-            minHeightDp: Int = 200
+            minHeightDp: Int = 200,
+            scrollable: Boolean = false
         ) {
             Log.d(TAG, "updateWithAddView id=$appWidgetId columnCount=$columnCount")
             // Use a LinearLayout-based layout (not ListView). Items are added via addView()
@@ -693,11 +710,11 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         }
                         icons.preloadIcons(profileItems.map { it.first })
 
-                        val effectivePageSize = rowsPerColumn(minHeightDp) * columnCount
+                        val effectivePageSize = rowsPerColumn(minHeightDp, columnCount) * columnCount
                         val totalPages = maxOf(1, (profileItems.size + effectivePageSize - 1) / effectivePageSize)
                         val widgetPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         val currentPage = widgetPrefs.getInt("page_$appWidgetId", 0).coerceIn(0, totalPages - 1)
-                        val pageItems = profileItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                        val pageItems = if (scrollable) profileItems else profileItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
 
                         setPaginationButtons(context, views, appWidgetId, currentPage, totalPages)
                         views.setTextViewText(WidgetListR.id.tv_page_indicator, "${currentPage + 1}/$totalPages")
@@ -710,7 +727,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                             } catch (_: Exception) { pkg }
                             WidgetDisplayItem(pkg, label, "@ ${profileName.substringBefore(" Apps")}", installed)
                         }
-                        addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
+                        if (scrollable) setScrollableItems(context, views, appWidgetId, profileDisplayItems, icons, darkThemeEarly)
+                        else addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
                         Log.d(TAG, "Profile page built: ${pageItems.size} items for widget $appWidgetId")
                         return@runBlocking true
                     }
@@ -744,11 +762,11 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
 
 
                     // Pagination: rows fit on screen × column count
-                    val effectivePageSize = rowsPerColumn(minHeightDp) * columnCount
+                    val effectivePageSize = rowsPerColumn(minHeightDp, columnCount) * columnCount
                     val totalPages = maxOf(1, (allItems.size + effectivePageSize - 1) / effectivePageSize)
                     val widgetPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     var currentPage = widgetPrefs.getInt("page_$appWidgetId", 0).coerceIn(0, totalPages - 1)
-                    val pageItems = allItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                    val pageItems = if (scrollable) allItems else allItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
                     icons.preloadIcons(pageItems.map { it.first.packageName })
 
                     setPaginationButtons(context, views, appWidgetId, currentPage, totalPages)
@@ -762,7 +780,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                                else context.getString(WidgetListR.string.distance_km_format, dist / 1000.0)
                         WidgetDisplayItem(m.packageName, m.businessName, distText, installed)
                     }
-                    addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
+                    if (scrollable) setScrollableItems(context, views, appWidgetId, nearbyDisplayItems, icons, darkThemeEarly)
+                    else addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
                     Log.d(TAG, "addView page $currentPage/$totalPages built: ${pageItems.size} items for widget $appWidgetId")
                     true
                 } catch (e: Exception) {
@@ -1146,9 +1165,48 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setInt(rootViewId, "setBackgroundColor", android.graphics.Color.TRANSPARENT)
         }
 
-        /** How many item-rows fit in a grid widget of [heightDp] dp (header ~40dp, each compact row ~103dp). */
-        private fun rowsPerColumn(heightDp: Int): Int =
-            ((heightDp - 40) / 105).coerceIn(1, 14)
+        /** Static fallback: the horizontal single-column rows are much shorter than grid tiles. */
+        private fun rowsPerColumn(heightDp: Int, columns: Int): Int =
+            ((heightDp - 48) / (if (columns == 1) 64 else 105)).coerceIn(1, 14)
+
+        @RequiresApi(Build.VERSION_CODES.S)
+        private fun setScrollableItems(
+            context: Context, views: RemoteViews, appWidgetId: Int,
+            items: List<WidgetDisplayItem>, icons: AppIconLoader, darkTheme: Boolean
+        ) {
+            views.setViewVisibility(WidgetListR.id.items_container, android.view.View.GONE)
+            views.setViewVisibility(WidgetListR.id.widget_list, android.view.View.VISIBLE)
+            views.setViewVisibility(WidgetListR.id.btn_prev_page, android.view.View.GONE)
+            views.setViewVisibility(WidgetListR.id.btn_next_page, android.view.View.GONE)
+            views.setTextViewText(WidgetListR.id.tv_page_indicator,
+                if (items.isEmpty()) "No apps nearby" else "${items.size} apps")
+            val template = Intent(context, LaunchProxyActivity::class.java).apply {
+                data = Uri.parse("appdar://widget/$appWidgetId")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            views.setPendingIntentTemplate(WidgetListR.id.widget_list,
+                PendingIntent.getActivity(context, appWidgetId, template,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
+            val collection = RemoteViews.RemoteCollectionItems.Builder()
+            items.forEachIndexed { index, item ->
+                val row = RemoteViews(context.packageName,
+                    if (darkTheme) WidgetListR.layout.widget_strip_item_dark else WidgetListR.layout.widget_strip_item)
+                row.setTextViewText(WidgetListR.id.business_name, item.label)
+                row.setTextViewText(WidgetListR.id.distance, item.subtext)
+                row.setImageViewResource(WidgetListR.id.status_dot,
+                    if (item.installed) WidgetListR.drawable.ic_installed_dot else WidgetListR.drawable.ic_uninstalled_dot)
+                // Keep the entire collection inside the RemoteViews IPC budget.
+                val bmp = if (index < 80) icons.getIconBitmap(item.packageName) else null
+                if (bmp != null) row.setImageViewBitmap(WidgetListR.id.app_icon, scaledForWidget(bmp, 32))
+                else row.setImageViewResource(WidgetListR.id.app_icon, android.R.drawable.sym_def_app_icon)
+                row.setOnClickFillInIntent(WidgetListR.id.item_root, Intent().apply {
+                    putExtra(LaunchProxyActivity.EXTRA_PACKAGE_NAME, item.packageName)
+                })
+                collection.addItem(index.toLong(), row)
+            }
+            // Position IDs are not stable when distance ordering changes.
+            views.setRemoteAdapter(WidgetListR.id.widget_list, collection.setHasStableIds(false).build())
+        }
 
         /** How many item-rows fit in a strip widget of [heightDp] dp (header ~30dp, each row ~42dp). */
         private fun rowsPerColumnStrip(heightDp: Int): Int =

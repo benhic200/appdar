@@ -444,6 +444,19 @@ class NearbyBranchFinder @Inject constructor(
     /** System.currentTimeMillis() until which Overpass calls should be skipped (after 429/503). */
     @Volatile private var overpassBackoffUntilMs = 0L
 
+    /** Remaining server cooldown; retrying during this period cannot start a request. */
+    fun downloadRetryDelayMs(): Long =
+        (overpassBackoffUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    fun downloadFailureMessage(): String {
+        val delay = downloadRetryDelayMs()
+        return when {
+            delay > 0 -> "Map server temporarily unavailable. Try again in about ${(delay + 59_999L) / 60_000L} min."
+            !isNetworkAvailable() -> "No network access. Check your connection and Appdar's Network permission, then tap Retry."
+            else -> "Could not download location data. Try again later or continue setup."
+        }
+    }
+
     /** OkHttp client for large bulk downloads (long read timeout to match Overpass timeout:300). */
     private val bulkClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -612,9 +625,8 @@ class NearbyBranchFinder @Inject constructor(
         }
 
         val nowMs = System.currentTimeMillis()
-        // Only apply the backoff to automatic background refreshes (30-day TTL, region change).
-        // Foreground downloads (DB empty, user is watching a loading screen or tapped Retry)
-        // must always attempt a fresh download regardless of any prior backoff.
+        // Respect server cooldown for all callers. The UI displays the remaining delay
+        // rather than repeatedly switching to a loading screen.
         if (nowMs < overpassBackoffUntilMs) {
             Log.w(TAG, "Overpass backoff active — skipping background download")
             return
@@ -713,6 +725,7 @@ class NearbyBranchFinder @Inject constructor(
             val locations = downloadBrandGroup(group, region)
             allLocations.addAll(locations)
             onProgress?.invoke(groupNum, total)
+            if (groupNum < total) kotlinx.coroutines.delay(1_000L)
         }
         return allLocations
     }

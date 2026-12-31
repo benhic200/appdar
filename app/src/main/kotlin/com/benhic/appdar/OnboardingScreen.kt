@@ -543,6 +543,7 @@ private fun DownloadStepContent(
     }
     var msgIndex by remember { mutableStateOf(0) }
 
+    // Start once after location permission and region selection, not on every recomposition.
     LaunchedEffect(Unit) { onTriggerDownload() }
     LaunchedEffect(Unit) {
         while (true) {
@@ -573,13 +574,14 @@ private fun DownloadStepContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        AppdarRadarAnimation(Modifier.size(96.dp))
-
-        Spacer(Modifier.height(4.dp))
+        if (!downloadCompleted && !setupFailed) {
+            AppdarRadarAnimation(Modifier.size(96.dp))
+            Spacer(Modifier.height(4.dp))
+        }
 
         val dpCurrent = downloadProgress?.first ?: 0
         val dpTotal   = downloadProgress?.second ?: 0
-        if (dpTotal > 0) {
+        if (dpTotal > 0 && !setupFailed) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -621,11 +623,11 @@ private fun DownloadStepContent(
             )
         }
         Text(
-            text = statusMessage ?: when {
+            text = when {
                 downloadCompleted -> "Location data saved — ready to go!"
                 dashboardState is DashboardState.Error -> dashboardState.message
                 setupFailed -> "Check location permission and try again."
-                else -> "Starting up…"
+                else -> statusMessage ?: "Starting up…"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,

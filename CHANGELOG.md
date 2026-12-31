@@ -1,5 +1,10 @@
 # 1.200 — GrapheneOS reliability and regional starter packs
 
+### v1.200 development follow-up
+- First-run download starts after region selection; stable errors and server cooldown feedback instead of repeated retry flashes.
+- Native scrolling on compatible tall list widgets, compact rows and orientation-aware sizing; Xiaomi paginated fallback retained.
+- Development APK includes verified real regional packs from GitHub Actions.
+
 - Native Android location with optional Google Play resolution and bounded cached fallback.
 - Preserve widget content on transient errors; resume dashboard refresh automatically.
 - One APK can include compressed UK/US/AU/NZ branch packs; regional data replacements are transactional and retain the existing 30-day lifetime.

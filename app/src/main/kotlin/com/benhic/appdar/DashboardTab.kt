@@ -126,7 +126,9 @@ class DashboardViewModel @Inject constructor(
     private var lastRefreshMs = 0L
 
     init {
-        refresh()
+        // First-time setup owns the initial request after permission and region selection.
+        if (context.getSharedPreferences("appdar_prefs", Context.MODE_PRIVATE)
+                .getBoolean("onboarding_complete", false)) refresh()
         startPeriodicRefresh()
     }
 
@@ -136,16 +138,26 @@ class DashboardViewModel @Inject constructor(
             while (isActive) {
                 val prefs = settingsRepository.getCurrentPreferences()
                 delay(if (_state.value is DashboardState.NoLocation || _state.value is DashboardState.Error) 10_000L else prefs.refreshIntervalSeconds.coerceAtLeast(5) * 1000L)
+                // Do not repeatedly restart a failed first-time download on the setup screen.
+                val onboardingComplete = context.getSharedPreferences("appdar_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("onboarding_complete", false)
+                if (!onboardingComplete) continue
+                if (_state.value is DashboardState.Error && nearbyBranchFinder.downloadRetryDelayMs() > 0L) continue
                 if (!settingsRepository.getCurrentPreferences().lowPowerMode) {
-                    refresh(force = true)
+                    refresh(force = true, automatic = true)
                 }
             }
         }
     }
 
-    fun refresh(force: Boolean = false) {
+    fun refresh(force: Boolean = false, automatic: Boolean = false) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (refreshJob?.isActive == true) return
+        if (_state.value is DashboardState.Error && nearbyBranchFinder.downloadRetryDelayMs() > 0L) {
+            if (!automatic) _state.value = DashboardState.Error(nearbyBranchFinder.downloadFailureMessage())
+            return
+        }
+        if (automatic && _state.value is DashboardState.Error && now - lastRefreshMs < 60_000L) return
         if (!force && now - lastRefreshMs < 2_000L && lastRefreshMs != 0L) return
         lastRefreshMs = now
         refreshJob = viewModelScope.launch {
@@ -213,7 +225,7 @@ class DashboardViewModel @Inject constructor(
                 // DB still empty after download attempt — Overpass unreachable
                 if (branches.isEmpty() && isOffline) {
                     if (!hasContent) _state.value = DashboardState.Error(
-                        "Could not download location data.\nCheck your connection and tap Refresh."
+                        nearbyBranchFinder.downloadFailureMessage()
                     )
                     return@launch
                 }
