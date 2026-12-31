@@ -1,0 +1,41 @@
+name: Generate real regional OSM packs
+on:
+  push:
+    branches: [appdar-regional-packs]
+    paths:
+      - '.github/workflows/regional-packs.yml'
+      - 'scripts/build_branch_packs.py'
+      - 'data/src/main/java/**/NearbyBranchFinder.kt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appdar-regional-osm-packs
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Generate ${{ matrix.region }} pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        region: [UK, US, AU, NZ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate pack generation
+        run: python3 -m unittest discover -s scripts -p test_branch_packs.py -v
+      - name: Download OSM data and create regional pack
+        run: python3 scripts/build_branch_packs.py --regions ${{ matrix.region }} --wait 15
+      - name: Verify gzip integrity
+        run: gzip -t data/src/main/assets/branch-packs/${{ matrix.region }}.json.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Appdar-OSM-${{ matrix.region }}
+          path: data/src/main/assets/branch-packs/${{ matrix.region }}.json.gz
+          if-no-files-found: error
+          retention-days: 30
