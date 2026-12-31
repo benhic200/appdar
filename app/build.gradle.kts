@@ -37,10 +37,11 @@ android {
             if (keystorePropertiesFile.exists()) {
                 keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
             }
-            storeFile = file(keystoreProperties.getProperty("storeFile") ?: "../upload-keystore.jks")
-            storePassword = keystoreProperties.getProperty("storePassword") ?: ""
-            keyAlias = keystoreProperties.getProperty("keyAlias") ?: ""
-            keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""
+            // CI release signing is opt-in via a protected environment. Local signing remains unchanged.
+            storeFile = file(System.getenv("APPDAR_KEYSTORE_PATH") ?: keystoreProperties.getProperty("storeFile") ?: "../upload-keystore.jks")
+            storePassword = System.getenv("APPDAR_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword") ?: ""
+            keyAlias = System.getenv("APPDAR_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias") ?: ""
+            keyPassword = System.getenv("APPDAR_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: ""
         }
     }
 

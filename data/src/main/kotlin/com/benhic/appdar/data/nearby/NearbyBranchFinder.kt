@@ -371,6 +371,63 @@ class NearbyBranchFinder @Inject constructor(
     private val _fetchState = MutableStateFlow(BranchFetch())
     val fetchState: StateFlow<BranchFetch> = _fetchState.asStateFlow()
 
+    // A bounded, private, persistent diagnostic log. Never record coordinates, app lists,
+    // device IDs, request URLs, credentials or raw server responses.
+    private val diagnosticPrefs = context.getSharedPreferences("map_diagnostics", Context.MODE_PRIVATE)
+    private val diagnosticLock = Any()
+    private val _diagnostics = MutableStateFlow(diagnosticPrefs.getString("events", "") ?: "")
+    val diagnostics: StateFlow<String> = _diagnostics.asStateFlow()
+
+    private fun recordDiagnostic(message: String) = synchronized(diagnosticLock) {
+        val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT)
+            .format(java.util.Date())
+        val events = (_diagnostics.value.lineSequence().filter { it.isNotBlank() }.toList() +
+            "$time  $message").takeLast(80).joinToString("\n")
+        diagnosticPrefs.edit().putString("events", events).apply()
+        _diagnostics.value = events
+    }
+
+    fun clearDiagnostics() = synchronized(diagnosticLock) {
+        diagnosticPrefs.edit().remove("events").apply()
+        _diagnostics.value = ""
+    }
+
+    private fun recordSource(region: Region, source: String) {
+        diagnosticPrefs.edit().putString("source_${region.name}", source).apply()
+    }
+
+    suspend fun diagnosticsSummary(): String = withContext(Dispatchers.IO) {
+        val assets = context.assets.list("branch-packs")?.toSet().orEmpty()
+        listOf(Region.UK, Region.US, Region.AU, Region.NZ).joinToString("\n") { region ->
+            val packed = when {
+                "${region.name}.json.gz" in assets -> "bundled gzip"
+                "${region.name}.json" in assets -> "bundled JSON"
+                else -> "no bundled pack"
+            }
+            val count = regionCount(region)
+            val source = diagnosticPrefs.getString("source_${region.name}", null)
+                ?: if (count > 0) "source not recorded (existing cache)" else "not imported"
+            "${region.name}: $packed | $count cached | $source"
+        }
+    }
+
+    fun reportInitialLocation(available: Boolean?) {
+        when (available) {
+            null -> {
+                _fetchState.update { it.copy(isLoading = true, statusMessage = "Acquiring your location…") }
+                recordDiagnostic("Acquiring device location")
+            }
+            true -> {
+                _fetchState.update { it.copy(statusMessage = "Preparing nearby app data…") }
+                recordDiagnostic("Location acquired")
+            }
+            false -> {
+                _fetchState.update { it.copy(isLoading = false, statusMessage = null) }
+                recordDiagnostic("Location unavailable")
+            }
+        }
+    }
+
     /** Serialises the Overpass download so concurrent callers don't double-fetch. */
     private val downloadMutex = Mutex()
     private val seedMutex = Mutex()
@@ -392,6 +449,7 @@ class NearbyBranchFinder @Inject constructor(
      */
     private suspend fun importSeedIfNeeded(region: Region) = seedMutex.withLock {
         if (regionCount(region) > 0 || !attemptedSeeds.add(region)) return@withLock
+        _fetchState.update { it.copy(isLoading = true, statusMessage = "Checking ${region.displayName} starter pack…", downloadProgress = null) }
         withContext(Dispatchers.IO) {
             try {
                 // GitHub produces compressed packs; locally built releases may contain the
@@ -401,6 +459,9 @@ class NearbyBranchFinder @Inject constructor(
                 } catch (_: java.io.FileNotFoundException) {
                     null
                 }
+                val fileType = if (compressed != null) "gzip" else "JSON"
+                _fetchState.update { it.copy(statusMessage = "Importing preloaded ${region.displayName} locations…") }
+                recordDiagnostic("${region.name}: opening bundled $fileType pack")
                 val pack = if (compressed != null) {
                     compressed.use { input ->
                         java.util.zip.GZIPInputStream(input).bufferedReader().use { reader ->
@@ -429,16 +490,24 @@ class NearbyBranchFinder @Inject constructor(
                 }
                 require(locations.isNotEmpty())
                 if (regionCount(region) == 0) {
+                    _fetchState.update { it.copy(statusMessage = "Saving ${locations.size} preloaded locations…") }
+                    recordDiagnostic("${region.name}: validated ${locations.size} bundled locations; saving to local database")
                     branchLocationDao.replaceRegion(south, north, west, east, locations)
                     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                         .putLong(prefKeyForRegion(region), timestamp).apply()
                     Log.i(TAG, "Imported ${region.name} starter pack: ${locations.size} branches")
+                    recordSource(region, "preloaded $fileType pack")
+                    recordDiagnostic("${region.name}: PRELOADED PACK IMPORT SUCCESS — ${locations.size} locations; no download needed")
+                    _fetchState.update { it.copy(statusMessage = "Preloaded ${region.displayName} data imported") }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 attemptedSeeds.remove(region)
+                recordDiagnostic("${region.name}: starter pack import cancelled")
                 throw e
             } catch (e: Exception) {
                 Log.i(TAG, "Starter pack unavailable for ${region.name}: ${e.message}")
+                recordDiagnostic("${region.name}: bundled pack unavailable or invalid (${e.javaClass.simpleName}); will use network if available")
+                _fetchState.update { it.copy(statusMessage = "Starter pack unavailable; checking network…") }
             }
         }
     }
@@ -630,6 +699,7 @@ class NearbyBranchFinder @Inject constructor(
             val count = regionCount(region)
             if (count == 0) {
                 Log.w(TAG, "Branch DB empty and no network — cannot download")
+                recordDiagnostic("${region.name}: no cached data and no network access")
                 _fetchState.value = BranchFetch(isLoading = false, isOffline = true)
             } else {
                 Log.w(TAG, "Branch DB stale but no network — using existing $count locations")
@@ -657,6 +727,7 @@ class NearbyBranchFinder @Inject constructor(
             }
 
             Log.i(TAG, if (background) "Background: Downloading ${region.displayName}" else "Downloading ${region.displayName}")
+            recordDiagnostic("${region.name}: NETWORK DOWNLOAD START (${if (background) "background update" else "initial download"})")
             if (!background) _fetchState.update { it.copy(isLoading = true, statusMessage = "Downloading ${region.displayName} locations…") }
 
             try {
@@ -674,6 +745,7 @@ class NearbyBranchFinder @Inject constructor(
                 if (downloaded.isEmpty()) {
                     overpassBackoffUntilMs = System.currentTimeMillis() + OVERPASS_BACKOFF_MS
                     Log.e(TAG, "${region.displayName} download returned 0 locations — not saving TTL")
+                    recordDiagnostic("${region.name}: network download returned no locations; existing cache retained")
                     if (!background) {
                         _fetchState.update { it.copy(isLoading = false, statusMessage = null, downloadProgress = null, isOffline = true) }
                     }
@@ -695,6 +767,8 @@ class NearbyBranchFinder @Inject constructor(
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit().putLong(prefKeyForRegion(region), System.currentTimeMillis()).apply()
                 Log.i(TAG, "Branch DB updated for ${region.displayName}: ${downloaded.size} locations")
+                recordSource(region, "OpenStreetMap network download")
+                recordDiagnostic("${region.name}: NETWORK DOWNLOAD SUCCESS — ${downloaded.size} locations saved")
                 if (!background) _fetchState.update { it.copy(statusMessage = null, downloadProgress = null) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Do not swallow coroutine cancellation — let it propagate so OkHttp calls
@@ -705,6 +779,7 @@ class NearbyBranchFinder @Inject constructor(
             } catch (e: Exception) {
                 overpassBackoffUntilMs = System.currentTimeMillis() + OVERPASS_BACKOFF_MS
                 Log.e(TAG, "${region.displayName} branch download failed: ${e.message}")
+                recordDiagnostic("${region.name}: network download failed (${e.javaClass.simpleName}); existing cache retained")
                 if (!background) {
                     val dbStillEmpty = regionCount(region) == 0
                     _fetchState.update { it.copy(isLoading = false, statusMessage = null, downloadProgress = null, isOffline = dbStillEmpty) }

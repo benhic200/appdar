@@ -1,0 +1,103 @@
+name: Appdar signed release (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      regional_pack_run_id:
+        description: 'Actions run ID containing all four verified regional pack artifacts'
+        required: true
+        default: '53051085063'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  release:
+    # Never run signing on PRs or an unreviewed branch.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: play-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Validate pack format
+        run: python3 -m unittest discover -s scripts -p test_branch_packs.py -v
+      - name: Install Android SDK
+        run: |
+          SDK_MANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          fi
+          test -x "$SDK_MANAGER"
+          "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - name: Fetch regional snapshots
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.regional_pack_run_id }}
+          pattern: Appdar-OSM-*
+          merge-multiple: true
+          path: data/src/main/assets/branch-packs
+      - name: Verify every regional pack
+        run: |
+          python3 - <<'PY'
+          import gzip, json, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from build_branch_packs import read_config
+          version, brands, bounds = read_config()
+          for region in ("UK", "US", "AU", "NZ"):
+              path = Path("data/src/main/assets/branch-packs") / f"{region}.json.gz"
+              with gzip.open(path, "rt") as f:
+                  pack = json.load(f)
+              assert pack["region"] == region and pack["brandDbVersion"] == version
+              assert pack["branches"] and 0 < pack["generatedAt"]
+              south, west, north, east = bounds[region]
+              assert all(brand in brands[region] and south <= lat <= north and west <= lon <= east
+                         for brand, lat, lon in pack["branches"])
+              print(f"{region}: {len(pack['branches']):,} verified locations")
+          PY
+      - name: Assemble and sign release
+        env:
+          APPDAR_KEYSTORE_BASE64: ${{ secrets.APPDAR_KEYSTORE_BASE64 }}
+          APPDAR_KEYSTORE_PASSWORD: ${{ secrets.APPDAR_KEYSTORE_PASSWORD }}
+          APPDAR_KEY_ALIAS: ${{ secrets.APPDAR_KEY_ALIAS }}
+          APPDAR_KEY_PASSWORD: ${{ secrets.APPDAR_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in APPDAR_KEYSTORE_BASE64 APPDAR_KEYSTORE_PASSWORD APPDAR_KEY_ALIAS APPDAR_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then echo "Missing signing secret: $name"; exit 1; fi
+          done
+          umask 077
+          export APPDAR_KEYSTORE_PATH="$RUNNER_TEMP/appdar-upload.jks"
+          trap 'rm -f "$APPDAR_KEYSTORE_PATH"' EXIT
+          printf '%s' "$APPDAR_KEYSTORE_BASE64" | base64 --decode > "$APPDAR_KEYSTORE_PATH"
+          unset APPDAR_KEYSTORE_BASE64
+          bash ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+      - name: Verify signed outputs
+        run: |
+          set -euo pipefail
+          "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab
+          sha256sum app/build/outputs/apk/release/app-release.apk app/build/outputs/bundle/release/app-release.aab > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Appdar-signed-release
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OSM-regional-branch-packs
+          path: data/src/main/assets/branch-packs/*.json.gz
+          if-no-files-found: error

@@ -1,5 +1,11 @@
 # 1.200 — GrapheneOS reliability and regional starter packs
 
+### v1.200 development build 8
+- Scrollable widgets return to nearest app on unlock, explicit refresh or tapping the app count; routine updates use stable item IDs.
+- First setup reports location acquisition, bundled pack validation/import and database writes separately from network downloads.
+- Settings includes local, bounded map diagnostics with pack availability, cached counts, source, copy and clear controls.
+- Optional manual Play release workflow requires protected environment credentials; PR testing remains unsigned/debug only.
+
 ### v1.200 development follow-up
 - First-run download starts after region selection; stable errors and server cooldown feedback instead of repeated retry flashes.
 - Native scrolling on compatible tall list widgets, compact rows and orientation-aware sizing; Xiaomi paginated fallback retained.

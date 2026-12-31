@@ -167,7 +167,9 @@ class DashboardViewModel @Inject constructor(
             if (!hasContent) _state.value = DashboardState.Loading
             try {
                 val prefs = settingsRepository.getCurrentPreferences()
+                if (!hasContent) nearbyBranchFinder.reportInitialLocation(null)
                 val location = withTimeoutOrNull(5_000L) { locationProvider.getCurrentLocation() }
+                if (!hasContent) nearbyBranchFinder.reportInitialLocation(location != null)
 
                 // Check if user is at a saved profile location
                 val profiles = ProfileId.values().map { id ->

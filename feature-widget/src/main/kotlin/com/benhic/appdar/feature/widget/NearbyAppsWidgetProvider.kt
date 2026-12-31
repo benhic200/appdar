@@ -31,6 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
+private const val ACTION_SCROLL_TOP = "com.benhic.appdar.ACTION_SCROLL_TOP"
+private const val ACTION_REFRESH_LIST = "com.benhic.appdar.ACTION_REFRESH_LIST"
 private const val ACTION_PAGE_CHANGE = "com.benhic.appdar.ACTION_PAGE_CHANGE"
 private const val EXTRA_WIDGET_ID = "widget_id"
 private const val EXTRA_PAGE_DELTA = "page_delta"
@@ -56,7 +58,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it"); lastUpdateMs.remove(it) }
+        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it").remove("scroll_layout_$it"); lastUpdateMs.remove(it) }
         prefs.apply()
     }
 
@@ -71,9 +73,27 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Explicit widget header actions; ordinary scheduler broadcasts never reset scrolling.
+        if (intent.action == ACTION_SCROLL_TOP || intent.action == ACTION_REFRESH_LIST) {
+            val id = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            val manager = AppWidgetManager.getInstance(context)
+            if (manager.getAppWidgetInfo(id)?.provider?.packageName != context.packageName) return
+            returnWidgetToTop(context, manager, id)
+            if (intent.action == ACTION_REFRESH_LIST) {
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try { updateAppWidget(context, manager, id, forceUpdate = true, resetScroll = true) }
+                    catch (e: Exception) { Log.w(TAG, "Manual list refresh failed", e) }
+                    finally { pending.finish() }
+                }
+            }
+            return
+        }
         // Fired when the user dismisses the lock screen — refresh immediately and, if
         // Screen-on Refresh is enabled, kick off the fast self-scheduling loop.
         if (intent.action == Intent.ACTION_USER_PRESENT) {
+            returnScrollableWidgetsToTop(context)
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 val ep = try {
@@ -301,7 +321,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
-            forceUpdate: Boolean = false
+            forceUpdate: Boolean = false,
+            resetScroll: Boolean = false
         ) {
             val now = System.currentTimeMillis()
             if (!forceUpdate && now - (lastUpdateMs[appWidgetId] ?: 0L) < MIN_UPDATE_INTERVAL_MS) {
@@ -338,7 +359,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 // Use native scrolling for tall list widgets; preserve explicit grid and MIUI fallback.
                 if (!legacyLauncher && !explicitGrid && minWidthDp > THRESHOLD_NANO_MAX_DP &&
                     minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP) {
-                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp, scrollable = true)
+                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp, scrollable = true, resetScroll = resetScroll)
                     return
                 }
                 when {
@@ -366,16 +387,45 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun publish(context: Context, manager: AppWidgetManager, id: Int, views: RemoteViews, rendered: Boolean) {
+        /** Reset only existing, successfully rendered collection widgets, without location/network work. */
+        fun returnScrollableWidgetsToTop(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            ALL_WIDGET_CLASSES.forEach { cls ->
+                manager.getAppWidgetIds(android.content.ComponentName(context, cls)).forEach { id ->
+                    returnWidgetToTop(context, manager, id)
+                }
+            }
+        }
+
+        private fun returnWidgetToTop(context: Context, manager: AppWidgetManager, id: Int) {
+            val layout = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt("scroll_layout_$id", 0)
+            if (layout != WidgetListR.layout.widget_nearby_apps_list &&
+                layout != WidgetListR.layout.widget_nearby_apps_list_dark) return
+            try {
+                val update = RemoteViews(context.packageName, layout)
+                update.setScrollPosition(WidgetListR.id.widget_list, 0)
+                manager.partiallyUpdateAppWidget(id, update)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to reset widget scroll position", e)
+            }
+        }
+
+        private fun publish(context: Context, manager: AppWidgetManager, id: Int, views: RemoteViews,
+                            rendered: Boolean, scrollLayout: Int? = null) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (rendered) {
                 manager.updateAppWidget(id, views)
-                prefs.edit().putBoolean("rendered_$id", true).apply()
+                prefs.edit().putBoolean("rendered_$id", true).apply {
+                    if (scrollLayout != null) putInt("scroll_layout_$id", scrollLayout)
+                    else remove("scroll_layout_$id")
+                }.apply()
             } else if (!prefs.getBoolean("rendered_$id", false) ||
                 androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 val placeholder = RemoteViews(context.packageName, R.layout.widget_waiting_for_location)
                 placeholder.setOnClickPendingIntent(R.id.widget_waiting_root, buildLaunchAppPi(context, id))
                 manager.updateAppWidget(id, placeholder)
+                prefs.edit().remove("scroll_layout_$id").apply()
             }
         }
 
@@ -618,7 +668,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
             columnCount: Int,
             minHeightDp: Int = 200,
-            scrollable: Boolean = false
+            scrollable: Boolean = false,
+            resetScroll: Boolean = false
         ) {
             Log.d(TAG, "updateWithAddView id=$appWidgetId columnCount=$columnCount")
             // Use a LinearLayout-based layout (not ListView). Items are added via addView()
@@ -650,7 +701,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 context, appWidgetId, refreshIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(WidgetListR.id.refresh_icon, refreshPendingIntent)
+            views.setOnClickPendingIntent(WidgetListR.id.refresh_icon,
+                if (scrollable) buildScrollActionPi(context, appWidgetId, ACTION_REFRESH_LIST) else refreshPendingIntent)
 
             val launchAppIntent = context.packageManager
                 .getLaunchIntentForPackage(context.packageName)
@@ -727,7 +779,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                             } catch (_: Exception) { pkg }
                             WidgetDisplayItem(pkg, label, "@ ${profileName.substringBefore(" Apps")}", installed)
                         }
-                        if (scrollable) setScrollableItems(context, views, appWidgetId, profileDisplayItems, icons, darkThemeEarly)
+                        if (scrollable) setScrollableItems(context, views, appWidgetId, profileDisplayItems, icons, darkThemeEarly, resetScroll)
                         else addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
                         Log.d(TAG, "Profile page built: ${pageItems.size} items for widget $appWidgetId")
                         return@runBlocking true
@@ -780,7 +832,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                                else context.getString(WidgetListR.string.distance_km_format, dist / 1000.0)
                         WidgetDisplayItem(m.packageName, m.businessName, distText, installed)
                     }
-                    if (scrollable) setScrollableItems(context, views, appWidgetId, nearbyDisplayItems, icons, darkThemeEarly)
+                    if (scrollable) setScrollableItems(context, views, appWidgetId, nearbyDisplayItems, icons, darkThemeEarly, resetScroll)
                     else addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
                     Log.d(TAG, "addView page $currentPage/$totalPages built: ${pageItems.size} items for widget $appWidgetId")
                     true
@@ -793,7 +845,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             if (transparentBgEarly) {
                 applyTransparentBackground(views, WidgetListR.id.widget_root)
             }
-            publish(context, appWidgetManager, appWidgetId, views, rendered)
+            publish(context, appWidgetManager, appWidgetId, views, rendered, if (scrollable) rootLayout else null)
         }
 
         // ── Nano mode (≤130dp wide): single closest business ──────────────────────────
@@ -1169,17 +1221,31 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         private fun rowsPerColumn(heightDp: Int, columns: Int): Int =
             ((heightDp - 48) / (if (columns == 1) 64 else 105)).coerceIn(1, 14)
 
+        private fun buildScrollActionPi(context: Context, appWidgetId: Int, actionName: String): PendingIntent {
+            val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply {
+                action = actionName
+                data = Uri.parse("appdar://widget/$appWidgetId/$actionName")
+                putExtra(EXTRA_WIDGET_ID, appWidgetId)
+            }
+            return PendingIntent.getBroadcast(context, appWidgetId, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
         @RequiresApi(Build.VERSION_CODES.S)
         private fun setScrollableItems(
             context: Context, views: RemoteViews, appWidgetId: Int,
-            items: List<WidgetDisplayItem>, icons: AppIconLoader, darkTheme: Boolean
+            items: List<WidgetDisplayItem>, icons: AppIconLoader, darkTheme: Boolean,
+            resetScroll: Boolean
         ) {
             views.setViewVisibility(WidgetListR.id.items_container, android.view.View.GONE)
             views.setViewVisibility(WidgetListR.id.widget_list, android.view.View.VISIBLE)
             views.setViewVisibility(WidgetListR.id.btn_prev_page, android.view.View.GONE)
             views.setViewVisibility(WidgetListR.id.btn_next_page, android.view.View.GONE)
             views.setTextViewText(WidgetListR.id.tv_page_indicator,
-                if (items.isEmpty()) "No apps nearby" else "${items.size} apps")
+                if (items.isEmpty()) "No apps nearby" else "${items.size} apps ↑")
+            views.setContentDescription(WidgetListR.id.tv_page_indicator, "Return to nearest app")
+            views.setOnClickPendingIntent(WidgetListR.id.tv_page_indicator,
+                buildScrollActionPi(context, appWidgetId, ACTION_SCROLL_TOP))
             val template = Intent(context, LaunchProxyActivity::class.java).apply {
                 data = Uri.parse("appdar://widget/$appWidgetId")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -1188,6 +1254,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 PendingIntent.getActivity(context, appWidgetId, template,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
             val collection = RemoteViews.RemoteCollectionItems.Builder()
+            // Stable business IDs let the launcher preserve its visible item during routine updates.
+            val ids = items.map { item ->
+                (item.packageName + "|" + item.label).fold(1125899906842597L) { hash, ch ->
+                    31L * hash + ch.code
+                }
+            }
+            val stable = ids.toSet().size == ids.size
             items.forEachIndexed { index, item ->
                 val row = RemoteViews(context.packageName,
                     if (darkTheme) WidgetListR.layout.widget_strip_item_dark else WidgetListR.layout.widget_strip_item)
@@ -1202,10 +1275,10 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 row.setOnClickFillInIntent(WidgetListR.id.item_root, Intent().apply {
                     putExtra(LaunchProxyActivity.EXTRA_PACKAGE_NAME, item.packageName)
                 })
-                collection.addItem(index.toLong(), row)
+                collection.addItem(if (stable) ids[index] else index.toLong(), row)
             }
-            // Position IDs are not stable when distance ordering changes.
-            views.setRemoteAdapter(WidgetListR.id.widget_list, collection.setHasStableIds(false).build())
+            views.setRemoteAdapter(WidgetListR.id.widget_list, collection.setHasStableIds(stable).build())
+            if (resetScroll && items.isNotEmpty()) views.setScrollPosition(WidgetListR.id.widget_list, 0)
         }
 
         /** How many item-rows fit in a strip widget of [heightDp] dp (header ~30dp, each row ~42dp). */

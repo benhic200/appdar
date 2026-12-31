@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +70,51 @@ import com.benhic.appdar.data.local.settings.DistanceUnit
 import com.benhic.appdar.data.local.settings.RegionPreference
 import com.benhic.appdar.data.local.settings.ThemeMode
 import com.benhic.appdar.data.local.settings.WidgetTheme
+
+/** Local map-data diagnostics: no coordinates or personal location history are included. */
+@Composable
+private fun MapDiagnosticsCard(viewModel: SettingsViewModel) {
+    var expanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val summary by viewModel.mapDiagnosticSummary.collectAsStateWithLifecycle()
+    val log by viewModel.mapDiagnosticLog.collectAsStateWithLifecycle()
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Map data diagnostics", style = MaterialTheme.typography.titleMedium)
+            Text("Check whether a bundled pack was imported or the app downloaded map data. Stored only on this device.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = {
+                expanded = !expanded
+                if (expanded) viewModel.refreshMapDiagnostics()
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (expanded) "Hide diagnostics" else "View diagnostics")
+            }
+            if (expanded) {
+                Text("Regional pack status", style = MaterialTheme.typography.labelLarge)
+                Text(summary, style = MaterialTheme.typography.bodySmall)
+                Text("Recent events (last 80)", style = MaterialTheme.typography.labelLarge)
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(log.ifBlank {
+                        "No events recorded yet. Existing caches from older builds may not have a recorded source."
+                    }, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()))
+                }
+                OutlinedButton(onClick = { viewModel.refreshMapDiagnostics() },
+                    modifier = Modifier.fillMaxWidth()) { Text("Refresh status") }
+                OutlinedButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
+                        "Appdar map diagnostics", "Appdar map diagnostics\n$summary\n\n$log"))
+                    android.widget.Toast.makeText(context, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+                }, modifier = Modifier.fillMaxWidth()) { Text("Copy diagnostics") }
+                OutlinedButton(onClick = { viewModel.clearMapDiagnosticLog() },
+                    modifier = Modifier.fillMaxWidth()) { Text("Clear log (keeps map data)") }
+            }
+        }
+    }
+}
 
 /**
  * Embeddable settings cards — no Scaffold, no scroll. The caller is responsible for scroll and padding.
@@ -371,6 +417,9 @@ private fun SettingsCards(
         }
     }
 
+    Spacer(modifier = Modifier.padding(8.dp))
+
+    MapDiagnosticsCard(viewModel)
     Spacer(modifier = Modifier.padding(8.dp))
 
     // App Theme

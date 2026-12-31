@@ -38,6 +38,7 @@ class NearbyAppsApplication : Application() {
             object : android.content.BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: android.content.Intent) {
                     if (intent.action == android.content.Intent.ACTION_USER_PRESENT) {
+                        NearbyAppsWidgetProvider.returnScrollableWidgetsToTop(context)
                         val mgr = AppWidgetManager.getInstance(context)
                         if (NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any {
                             mgr.getAppWidgetIds(ComponentName(context, it)).isNotEmpty()

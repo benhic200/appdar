@@ -533,12 +533,10 @@ private fun DownloadStepContent(
 
     val cyclingMessages = remember {
         listOf(
-            "This only happens once — updates silently every 30 days after that",
-            "Storing branch locations locally for offline use too",
-            "Once saved, your nearest branch loads instantly — no waiting",
-            "No need to stay on this screen — it'll open automatically",
-            "Asking Overpass API very nicely for all of this...",
-            "After this, results update in under a second as you move"
+            "Starter packs are imported from the app without an internet download.",
+            "Branch locations are stored on your device for offline use.",
+            "Updates are checked after 30 days, while cached data remains available.",
+            "A network download is only needed when local data is missing or stale."
         )
     }
     var msgIndex by remember { mutableStateOf(0) }
@@ -627,7 +625,7 @@ private fun DownloadStepContent(
                 downloadCompleted -> "Location data saved — ready to go!"
                 dashboardState is DashboardState.Error -> dashboardState.message
                 setupFailed -> "Check location permission and try again."
-                else -> statusMessage ?: "Starting up…"
+                else -> statusMessage ?: "Preparing location data…"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,

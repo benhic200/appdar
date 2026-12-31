@@ -10,6 +10,8 @@ import com.benhic.appdar.data.local.settings.UserPreferences
 import com.benhic.appdar.data.local.settings.SettingsRepository
 import com.benhic.appdar.data.nearby.NearbyBranchFinder
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -28,6 +30,26 @@ class SettingsViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = UserPreferences()
         )
+
+    val mapDiagnosticLog = nearbyBranchFinder.diagnostics
+    private val _mapDiagnosticSummary = MutableStateFlow("Checking regional packs…")
+    val mapDiagnosticSummary = _mapDiagnosticSummary.asStateFlow()
+
+    fun refreshMapDiagnostics() {
+        viewModelScope.launch {
+            _mapDiagnosticSummary.value = try {
+                nearbyBranchFinder.diagnosticsSummary()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Could not read local pack status. Try refreshing."
+            }
+        }
+    }
+
+    fun clearMapDiagnosticLog() {
+        nearbyBranchFinder.clearDiagnostics()
+    }
 
     fun updateSearchRadius(radiusMeters: Int) {
         viewModelScope.launch {
