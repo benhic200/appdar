@@ -51,7 +51,7 @@ and comply with ODbL share-alike obligations. The app retains its attribution in
 - Fresh install with UK pack, enable location and disable network: check local branch results.
 - Select another region and test a matching location; returning to UK must reuse its existing cache.
 - Force-refresh while offline: verify existing locations survive. Reconnect and confirm refresh completes.
-- On API 37, resize widgets, verify click targets and check logcat for remote-view memory and foreground-service exceptions.
+- On API 36 and newer, resize widgets, verify click targets and check logcat for remote-view memory and foreground-service exceptions.
 
 Local automated pack generation tests: `python3 -m unittest discover -s scripts -p test_branch_packs.py -v`.
 Full Android compilation and the physical-device checks are required before production release.

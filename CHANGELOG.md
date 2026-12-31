@@ -3,7 +3,7 @@
 - Native Android location with optional Google Play resolution and bounded cached fallback.
 - Preserve widget content on transient errors; resume dashboard refresh automatically.
 - One APK can include compressed UK/US/AU/NZ branch packs; regional data replacements are transactional and retain the existing 30-day lifetime.
-- Android 17 (API 37) toolchain migration; retain minSdk 24 and the existing application ID.
+- Android 16 (API 36) target and modernized toolchain; retain minSdk 24 and the existing application ID. API 37 upgrade deferred until the SDK is available on the build runner.
 - Add build workflow and regional pack generator/tests. Physical-device regression testing is still required.
 
 # Changelog

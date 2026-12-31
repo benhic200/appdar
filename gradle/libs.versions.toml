@@ -2,9 +2,9 @@
 android-gradle-plugin = "9.1.1"
 kotlin = "2.3.20"
 ksp = "2.3.6"
-compileSdk = "37"
+compileSdk = "36"
 minSdk = "24"
-targetSdk = "37"
+targetSdk = "36"
 material = "1.11.0"
 
 # AndroidX

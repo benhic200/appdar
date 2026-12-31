@@ -31,14 +31,14 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p test_branch_packs.py -v
           python3 scripts/build_branch_packs.py --list
-      - name: Install Android 17 SDK
+      - name: Install Android 16 SDK
         run: |
           SDK_MANAGER="$(command -v sdkmanager || true)"
           if [ -z "$SDK_MANAGER" ]; then
             SDK_MANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
           fi
           test -x "$SDK_MANAGER"
-          "$SDK_MANAGER" "platforms;android-37" "build-tools;36.0.0"
+          "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0"
       - name: Build starter packs (manual release preparation)
         if: github.event_name == 'workflow_dispatch' && inputs.preload
         run: python3 scripts/build_branch_packs.py
