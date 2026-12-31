@@ -55,3 +55,10 @@ and comply with ODbL share-alike obligations. The app retains its attribution in
 
 Local automated pack generation tests: `python3 -m unittest discover -s scripts -p test_branch_packs.py -v`.
 Full Android compilation and the physical-device checks are required before production release.
+
+## Server release build notes
+
+- The eight Android library modules declare `consumer-rules.pro`. Their checked-in, comment-only files intentionally contain no custom rules and allow the release merge tasks to run.
+- The app accepts either `{UK,US,AU,NZ}.json.gz` (preferred) or uncompressed `.json` with exactly the same validated pack schema: region, brandDbVersion, generatedAt (epoch milliseconds), and branches (brand/latitude/longitude arrays). A legacy/different JSON structure still needs conversion.
+- Keep release keystores and their credentials on the signing server. GitHub's debug build uses API 36; the server's API 37 setup can be used after reviewing its Gradle changes. A locally signed APK must have a matching certificate to update an installed app; Play App Signing may use a different distribution certificate from the upload key.
+- The current PR uses a generated GitHub Actions snapshot for testing; its artifacts expire after their retention period. Rebuild or retrieve current packs before the production release rather than relying on that temporary run.

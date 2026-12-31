@@ -54,3 +54,6 @@ historian_output*
 data/src/main/assets/branch-packs/*.json.gz
 data/src/main/assets/branch-packs/*.tmp
 scripts/__pycache__/
+
+# Locally generated, uncompressed regional packs
+data/src/main/assets/branch-packs/*.json

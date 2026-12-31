@@ -57,7 +57,7 @@ jobs:
           import gzip, json
           from pathlib import Path
           root = Path("data/src/main/assets/branch-packs")
-          for region in ("UK", "AU", "NZ"):
+          for region in ("UK", "US", "AU", "NZ"):
               assert (root / f"{region}.json.gz").is_file(), f"Missing {region} pack"
           for path in root.glob("*.json.gz"):
               with gzip.open(path, "rt") as file:
@@ -69,6 +69,9 @@ jobs:
       - name: Build starter packs (manual release preparation)
         if: github.event_name == 'workflow_dispatch' && inputs.preload
         run: python3 scripts/build_branch_packs.py
+      - name: Check release consumer ProGuard configurations
+        run: |
+          bash ./gradlew :core:mergeReleaseConsumerProguardFiles :data:mergeReleaseConsumerProguardFiles :feature-geocoding:mergeReleaseConsumerProguardFiles :feature-geofencing:mergeReleaseConsumerProguardFiles :feature-location:mergeReleaseConsumerProguardFiles :feature-settings:mergeReleaseConsumerProguardFiles :feature-widget:mergeReleaseConsumerProguardFiles :feature-widget-list:mergeReleaseConsumerProguardFiles --no-daemon --stacktrace
       - name: Build debug APK
         run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4

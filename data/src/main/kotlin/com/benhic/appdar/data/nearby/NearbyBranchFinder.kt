@@ -394,8 +394,21 @@ class NearbyBranchFinder @Inject constructor(
         if (regionCount(region) > 0 || !attemptedSeeds.add(region)) return@withLock
         withContext(Dispatchers.IO) {
             try {
-                val pack = context.assets.open("branch-packs/${region.name}.json.gz").use { input ->
-                    java.util.zip.GZIPInputStream(input).bufferedReader().use { reader ->
+                // GitHub produces compressed packs; locally built releases may contain the
+                // same JSON schema uncompressed. Prefer gzip when both are present.
+                val compressed = try {
+                    context.assets.open("branch-packs/${region.name}.json.gz")
+                } catch (_: java.io.FileNotFoundException) {
+                    null
+                }
+                val pack = if (compressed != null) {
+                    compressed.use { input ->
+                        java.util.zip.GZIPInputStream(input).bufferedReader().use { reader ->
+                            JSONObject(reader.readText())
+                        }
+                    }
+                } else {
+                    context.assets.open("branch-packs/${region.name}.json").bufferedReader().use { reader ->
                         JSONObject(reader.readText())
                     }
                 }
