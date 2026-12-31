@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Keep only the latest build for a PR or manually selected branch.
+concurrency:
+  group: appdar-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,6 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - name: Validate country pack format
         run: |
           python3 -m unittest discover -s scripts -p test_branch_packs.py -v
@@ -31,7 +37,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.preload
         run: python3 scripts/build_branch_packs.py
       - name: Build debug APK
-        run: bash ./gradlew :app:assembleDebug --stacktrace
+        run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: Appdar-1.200-debug
