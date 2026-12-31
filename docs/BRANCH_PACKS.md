@@ -1,4 +1,4 @@
-# Appdar regional starter packs (1.190)
+# Appdar regional starter packs (1.200)
 
 One application ID, one APK, four optional compressed assets. Country selection remains
 automatic or manual in Settings. UK includes Ireland in Appdar's existing bounding box;
@@ -43,7 +43,7 @@ and comply with ODbL share-alike obligations. The app retains its attribution in
 
 ## Regression checklist (physical Pixel / GrapheneOS)
 
-- Install over 1.189 using the same signing key; check saved profiles, settings and Room data.
+- Install over 1.190 using the same signing key; check saved profiles, settings and Room data.
 - Test with sandboxed Google Play enabled and disabled. Allow the app's location permission.
 - Place each widget size, lock/unlock repeatedly and check that previous results remain visible if a GPS fix is unavailable.
 - Test airplane mode, then reconnect; opening the dashboard must recover without a manual refresh.

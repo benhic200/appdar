@@ -34,7 +34,7 @@ jobs:
         run: bash ./gradlew :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: Appdar-1.190-debug
+          name: Appdar-1.200-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

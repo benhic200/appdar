@@ -1,4 +1,4 @@
-# 1.190 — GrapheneOS reliability and regional starter packs
+# 1.200 — GrapheneOS reliability and regional starter packs
 
 - Native Android location with optional Google Play resolution and bounded cached fallback.
 - Preserve widget content on transient errors; resume dashboard refresh automatically.
