@@ -175,7 +175,7 @@ fun UserGuideScreen() {
             )
             Spacer(modifier = Modifier.height(8.dp))
             GuideBullet("Distances are calculated from your live GPS position.")
-            GuideBullet("Branch locations come from a local database downloaded from OpenStreetMap on first launch. No live network lookup is needed after that.")
+            GuideBullet("Branch locations come from a bundled starter pack when available, or an OpenStreetMap download. Once stored, the app works offline and refreshes data after 30 days.")
             GuideBullet("The local database covers UK and US branches and is automatically refreshed every 30 days.")
             GuideBullet("Distances update every 10 seconds automatically while the tab is open.")
             GuideBullet("Opening the Nearby Apps tab always refreshes your position — the same as tapping the refresh button.")

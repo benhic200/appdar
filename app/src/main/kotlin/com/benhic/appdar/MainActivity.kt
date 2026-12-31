@@ -321,6 +321,29 @@ class MainActivity : ComponentActivity() {
         startGeofencingIfReady()
     }
 
+    override fun onResume() {
+        super.onResume()
+        val wasGranted = _permissionState.value == PermissionState.GRANTED
+        checkLocationPermission()
+        if (!wasGranted && _permissionState.value == PermissionState.GRANTED) startGeofencingIfReady()
+
+        // Android 12+ may reject a service start from Application.onCreate during
+        // a widget-only process restart. Retry from the visible activity.
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED) {
+            val mgr = android.appwidget.AppWidgetManager.getInstance(this)
+            if (com.benhic.appdar.feature.widget.NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any {
+                mgr.getAppWidgetIds(android.content.ComponentName(this, it)).isNotEmpty()
+            }) {
+                try {
+                    com.benhic.appdar.core.foreground.GeofencingForegroundService.startIfNeeded(this)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to restart widget location service", e)
+                }
+            }
+        }
+    }
+
     private fun checkLocationPermission() {
         val allGranted = getRequiredPermissions().all { permission ->
             ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED

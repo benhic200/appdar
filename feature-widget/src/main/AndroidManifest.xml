@@ -27,7 +27,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.benhic.appdar.ACTION_PAGE_CHANGE" />
-                <action android:name="com.benhic.appdar.ACTION_SCHEDULED_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -41,7 +40,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.benhic.appdar.ACTION_PAGE_CHANGE" />
-                <action android:name="com.benhic.appdar.ACTION_SCHEDULED_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -55,7 +53,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.benhic.appdar.ACTION_PAGE_CHANGE" />
-                <action android:name="com.benhic.appdar.ACTION_SCHEDULED_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -69,7 +66,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.benhic.appdar.ACTION_PAGE_CHANGE" />
-                <action android:name="com.benhic.appdar.ACTION_SCHEDULED_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -83,7 +79,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.benhic.appdar.ACTION_PAGE_CHANGE" />
-                <action android:name="com.benhic.appdar.ACTION_SCHEDULED_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

@@ -88,7 +88,7 @@ class AppIconLoader @Inject constructor(@ApplicationContext private val context:
 
     private fun drawableToBitmap(drawable: Drawable, width: Int, height: Int): Bitmap {
         return if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            drawable.bitmap
+            Bitmap.createScaledBitmap(drawable.bitmap, width, height, true)
         } else {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)

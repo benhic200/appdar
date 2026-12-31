@@ -127,155 +127,32 @@ class DashboardViewModel @Inject constructor(
 
     init {
         refresh()
-        startPeriodicDistanceUpdate()
-        startPeriodicFullRefresh()
+        startPeriodicRefresh()
     }
 
-    /**
-     * Every 10 seconds, re-calculates distances from the cached nearest-branch positions
-     * using the latest device location. No network call, no DB read — pure local maths.
-     */
-    private fun startPeriodicDistanceUpdate() {
-        viewModelScope.launch {
-            while (isActive) {
-                val intervalMs = settingsRepository.getCurrentPreferences().refreshIntervalSeconds * 1000L
-                delay(intervalMs)
-                val current = _state.value as? DashboardState.Nearby ?: continue
-                val location = withTimeoutOrNull(3_000L) {
-                    locationProvider.getCurrentLocation()
-                } ?: continue
-                val prefs = settingsRepository.getCurrentPreferences()
-                val branches = nearbyBranchFinder.fetchState.value.branches
-                val updated = current.items.map { item ->
-                    val (lat, lon) = branches[item.label] ?: return@map item
-                    val dist = distanceCalculator.calculateDistanceMeters(
-                        location.latitude, location.longitude, lat, lon
-                    ).toInt()
-                    item.copy(subtitle = formatDist(dist, prefs.distanceUnit),
-                              branchLat = lat, branchLon = lon)
-                }.sortedBy { item ->
-                    val (lat, lon) = branches[item.label] ?: return@sortedBy Int.MAX_VALUE
-                    distanceCalculator.calculateDistanceMeters(
-                        location.latitude, location.longitude, lat, lon
-                    ).toInt()
-                }
-                _state.value = DashboardState.Nearby(updated, location, current.isOffline)
-            }
-        }
-    }
-
-    /**
-     * Periodically rebuilds the full list at the widget refresh interval — silently,
-     * with no loading flash. This is what adds new businesses that have come into range.
-     * The 10-second [startPeriodicDistanceUpdate] handles the lightweight distance-only updates.
-     */
-    private fun startPeriodicFullRefresh() {
+    /** Recover from unavailable location, empty data, and profile transitions automatically. */
+    private fun startPeriodicRefresh() {
         viewModelScope.launch {
             while (isActive) {
                 val prefs = settingsRepository.getCurrentPreferences()
-                delay(prefs.refreshIntervalSeconds * 1000L)
+                delay(if (_state.value is DashboardState.NoLocation || _state.value is DashboardState.Error) 10_000L else prefs.refreshIntervalSeconds.coerceAtLeast(5) * 1000L)
                 if (!settingsRepository.getCurrentPreferences().lowPowerMode) {
-                    silentRefresh()
+                    refresh(force = true)
                 }
-            }
-        }
-    }
-
-    /**
-     * Rebuilds the nearest-branch list silently — no [DashboardState.Loading] transition.
-     * On failure, keeps the current list intact. Used by the periodic auto-refresh so
-     * there's no loading flash; items reorder and new entries animate in via animateItem().
-     */
-    private fun silentRefresh() {
-        // Only meaningful when already showing a Nearby list — skip if Loading/Error/NoLocation
-        if (_state.value !is DashboardState.Nearby) return
-        viewModelScope.launch {
-            try {
-                val prefs = settingsRepository.getCurrentPreferences()
-                val location = withTimeoutOrNull(5_000L) { locationProvider.getCurrentLocation() }
-                    ?: return@launch
-
-                // If user has moved to a profile location, hand off to the full refresh path
-                val profiles = ProfileId.values().map { id ->
-                    locationProfileRepository.getProfile(id).first()
-                }
-                val matched = profiles.firstOrNull { p ->
-                    val lat = p.latitude ?: return@firstOrNull false
-                    val lon = p.longitude ?: return@firstOrNull false
-                    p.selectedApps.isNotEmpty() &&
-                        distanceCalculator.calculateDistanceMeters(
-                            location.latitude, location.longitude, lat, lon
-                        ) <= PROFILE_GEOFENCE_METERS
-                }
-                if (matched != null) {
-                    // Transition to profile silently — no loading state needed
-                    val items = matched.selectedApps.map { pkg ->
-                        DashboardItem(
-                            label = appLabel(pkg),
-                            packageName = pkg,
-                            subtitle = "@ ${matched.displayName.substringBefore(" Apps")}",
-                            isInstalled = isInstalled(pkg),
-                            iconBitmap = appIconLoader.getIconBitmap(pkg)
-                        )
-                    }
-                    _state.value = DashboardState.AtProfile(matched.displayName, items, location)
-                    return@launch
-                }
-
-                // Rebuild from branch cache — findNearestBranches hits the local DB (no network
-                // call unless the 30-day TTL has expired), so this is effectively instant.
-                businessAppRepository.initialize()
-                val region = nearbyBranchFinder.resolveRegion(location.latitude, location.longitude)
-                val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
-                val mappings = businessAppRepository.getAllMappings().first()
-                    .filter { it.isEnabled }
-                    .filter { m -> m.isCustom || m.regionHint?.split(",")?.contains(effectiveRegionName) ?: true }
-                val branches = nearbyBranchFinder.findNearestBranches(location.latitude, location.longitude)
-                if (branches.isEmpty()) return@launch  // offline — keep showing current list
-
-                val items = mappings.mapNotNull { m ->
-                    val (lat, lon) = branches[m.businessName]
-                        ?: ((m.latitude ?: return@mapNotNull null) to (m.longitude ?: return@mapNotNull null))
-                    val dist = distanceCalculator.calculateDistanceMeters(
-                        location.latitude, location.longitude, lat, lon
-                    ).toInt()
-                    DashboardItem(
-                        label = m.businessName,
-                        packageName = m.packageName,
-                        subtitle = formatDist(dist, prefs.distanceUnit),
-                        isInstalled = isInstalled(m.packageName),
-                        iconBitmap = appIconLoader.getIconBitmap(m.packageName),
-                        branchLat = lat,
-                        branchLon = lon
-                    )
-                }.sortedBy { item ->
-                    val (lat, lon) = branches[item.label] ?: return@sortedBy Int.MAX_VALUE
-                    distanceCalculator.calculateDistanceMeters(
-                        location.latitude, location.longitude, lat, lon
-                    ).toInt()
-                }
-                val wasOffline = (_state.value as? DashboardState.Nearby)?.isOffline ?: false
-                _state.value = DashboardState.Nearby(items, location, wasOffline)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Silent failure — keep the current list as-is
             }
         }
     }
 
     fun refresh(force: Boolean = false) {
-        // Avoid hammering Overpass when the user switches tabs rapidly.
-        // Auto-refreshes (LaunchedEffect) are throttled; manual taps always proceed.
-        val now = System.currentTimeMillis()
-        if (!force && now - lastRefreshMs < 30_000L && _state.value !is DashboardState.Error) return
-        // Never cancel an active foreground download — it will populate the DB and
-        // transition _state on its own. Cancelling mid-download just resets progress to 0.
-        if (nearbyBranchFinder.fetchState.value.statusMessage != null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (refreshJob?.isActive == true) return
+        if (!force && now - lastRefreshMs < 2_000L && lastRefreshMs != 0L) return
         lastRefreshMs = now
-        refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            _state.value = DashboardState.Loading
+            val previous = _state.value
+            val hasContent = previous is DashboardState.AtProfile ||
+                (previous is DashboardState.Nearby && previous.items.isNotEmpty())
+            if (!hasContent) _state.value = DashboardState.Loading
             try {
                 val prefs = settingsRepository.getCurrentPreferences()
                 val location = withTimeoutOrNull(5_000L) { locationProvider.getCurrentLocation() }
@@ -311,7 +188,11 @@ class DashboardViewModel @Inject constructor(
 
                 // Not at any profile — need location for nearby search.
                 if (location == null) {
-                    _state.value = DashboardState.NoLocation
+                    val permissionGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, android.Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!permissionGranted || !hasContent) _state.value = DashboardState.NoLocation
+                    else if (previous is DashboardState.Nearby) _state.value = previous.copy(isOffline = true)
                     return@launch
                 }
 
@@ -326,13 +207,12 @@ class DashboardViewModel @Inject constructor(
                     .filter { it.isEnabled }
                     .filter { m -> m.isCustom || m.regionHint?.split(",")?.contains(effectiveRegionName) ?: true }
 
-                nearbyBranchFinder.markLoading()
                 val branches = nearbyBranchFinder.findNearestBranches(location.latitude, location.longitude)
                 val isOffline = nearbyBranchFinder.fetchState.value.isOffline
 
                 // DB still empty after download attempt — Overpass unreachable
                 if (branches.isEmpty() && isOffline) {
-                    _state.value = DashboardState.Error(
+                    if (!hasContent) _state.value = DashboardState.Error(
                         "Could not download location data.\nCheck your connection and tap Refresh."
                     )
                     return@launch
@@ -364,10 +244,11 @@ class DashboardViewModel @Inject constructor(
                     else Int.MAX_VALUE
                 }
                 _state.value = DashboardState.Nearby(items, location, isOffline)
+                if (!hasContent) com.benhic.appdar.feature.widget.WidgetUpdateScheduler.triggerNow(context)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = DashboardState.Error(e.localizedMessage ?: "Unknown error")
+                if (!hasContent) _state.value = DashboardState.Error(e.localizedMessage ?: "Unknown error")
             }
         }
     }
@@ -407,7 +288,14 @@ fun DashboardContent(
     val branchDownloadProgress by viewModel.branchDownloadProgress.collectAsState()
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.refresh(force = true)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Determine if tap targets should be shown on this screen
     val showTapTargets = !walkthroughCompleted && walkthroughState.currentStep in setOf(
@@ -479,7 +367,7 @@ fun DashboardContent(
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Error", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                             Text(s.message, style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = { viewModel.refresh() }) { Text("Retry") }
+                            Button(onClick = { viewModel.refresh(force = true) }) { Text("Retry") }
                         }
                     }
                     is DashboardState.AtProfile -> DashboardList(
@@ -499,7 +387,7 @@ fun DashboardContent(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "No internet — showing last known locations",
+                                    text = "Live data temporarily unavailable — showing cached locations",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                     color = MaterialTheme.colorScheme.onSecondaryContainer

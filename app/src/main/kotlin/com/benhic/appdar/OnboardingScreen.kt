@@ -93,6 +93,7 @@ fun OnboardingScreen(
             DownloadStepContent(
                 statusMessage = branchStatusMessage,
                 downloadProgress = branchDownloadProgress,
+                dashboardState = dashboardState,
                 onTriggerDownload = { dashboardViewModel.refresh(force = true) }
             )
         },
@@ -524,10 +525,11 @@ private fun RegionStepContent(settingsViewModel: SettingsViewModel) {
 private fun DownloadStepContent(
     statusMessage: String?,
     downloadProgress: Pair<Int, Int>?,
+    dashboardState: DashboardState,
     onTriggerDownload: () -> Unit
 ) {
-    var downloadStarted by remember { mutableStateOf(false) }
-    var downloadCompleted by remember { mutableStateOf(false) }
+    val downloadCompleted = dashboardState is DashboardState.Nearby || dashboardState is DashboardState.AtProfile
+    val setupFailed = dashboardState is DashboardState.Error || dashboardState is DashboardState.NoLocation
 
     val cyclingMessages = remember {
         listOf(
@@ -542,10 +544,6 @@ private fun DownloadStepContent(
     var msgIndex by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) { onTriggerDownload() }
-    LaunchedEffect(statusMessage) {
-        if (statusMessage != null) downloadStarted = true
-        if (statusMessage == null && downloadStarted) downloadCompleted = true
-    }
     LaunchedEffect(Unit) {
         while (true) {
             delay(4_000L)
@@ -559,14 +557,17 @@ private fun DownloadStepContent(
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
-            text = if (downloadCompleted) "All done! Location data is ready."
-                   else "Setting up for the first time.\nThis may take between 5 to 10 minutes.",
+            text = when {
+                downloadCompleted -> "All done! Location data is ready."
+                setupFailed -> "Location data is not ready yet. You can retry or continue setup."
+                else -> "Preparing local branch locations. A bundled starter pack loads without a network download."
+            },
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            text = "Our servers are doing the heavy lifting — only a small amount of location data is saved to your device.",
+            text = "Locations are saved on your device for offline use. A missing country pack is downloaded from OpenStreetMap.",
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -612,7 +613,7 @@ private fun DownloadStepContent(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }
-        } else {
+        } else if (!downloadCompleted && !setupFailed) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.primary,
@@ -620,13 +621,18 @@ private fun DownloadStepContent(
             )
         }
         Text(
-            text = statusMessage ?: if (downloadCompleted) "Location data saved — ready to go!"
-                                    else "Starting up…",
+            text = statusMessage ?: when {
+                downloadCompleted -> "Location data saved — ready to go!"
+                dashboardState is DashboardState.Error -> dashboardState.message
+                setupFailed -> "Check location permission and try again."
+                else -> "Starting up…"
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
-        AnimatedContent(
+        if (setupFailed) OutlinedButton(onClick = onTriggerDownload) { Text("Retry") }
+        if (!downloadCompleted && !setupFailed) AnimatedContent(
             targetState = msgIndex,
             transitionSpec = { fadeIn(tween(600)) togetherWith fadeOut(tween(600)) },
             label = "download_msg"

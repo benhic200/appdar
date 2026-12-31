@@ -27,8 +27,27 @@ class NearbyAppsApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        startGeofencingIfPermitted()
+        try {
+            startGeofencingIfPermitted()
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional Play Services geofencing unavailable", e)
+        }
         ensureWidgetSchedulerRunning()
+        ContextCompat.registerReceiver(
+            this,
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: android.content.Intent) {
+                    if (intent.action == android.content.Intent.ACTION_USER_PRESENT) {
+                        val mgr = AppWidgetManager.getInstance(context)
+                        if (NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any {
+                            mgr.getAppWidgetIds(ComponentName(context, it)).isNotEmpty()
+                        }) WidgetUpdateScheduler.triggerNow(context)
+                    }
+                }
+            },
+            android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     private fun startGeofencingIfPermitted() {

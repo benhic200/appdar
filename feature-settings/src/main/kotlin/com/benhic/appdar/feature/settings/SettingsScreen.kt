@@ -353,8 +353,8 @@ private fun SettingsCards(
             )
             Spacer(modifier = Modifier.padding(4.dp))
             Text(
-                text = "Branch locations are downloaded once and automatically refreshed every 30 days. " +
-                    "Tap below to force a fresh download — you'll be taken straight to the Dashboard.",
+                text = "Branch locations are loaded from a starter pack when available and refreshed after 30 days. " +
+                    "Tap below to refresh in the background while keeping your existing locations.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

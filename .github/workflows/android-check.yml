@@ -1,0 +1,45 @@
+name: Android build and regional packs
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      preload:
+        description: 'Generate real UK, US, AU and NZ starter packs before building'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Validate country pack format
+        run: |
+          python3 -m unittest discover -s scripts -p test_branch_packs.py -v
+          python3 scripts/build_branch_packs.py --list
+      - name: Install Android 17 SDK
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+      - name: Build starter packs (manual release preparation)
+        if: github.event_name == 'workflow_dispatch' && inputs.preload
+        run: python3 scripts/build_branch_packs.py
+      - name: Build debug APK
+        run: bash ./gradlew :app:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Appdar-1.190-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.preload
+        with:
+          name: OSM-regional-branch-packs
+          path: data/src/main/assets/branch-packs/*.json.gz
+          if-no-files-found: error

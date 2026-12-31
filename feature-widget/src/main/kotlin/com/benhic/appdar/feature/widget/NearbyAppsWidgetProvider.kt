@@ -52,22 +52,24 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         WidgetUpdateScheduler.triggerNow(context) // start immediately, don't wait for first alarm
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it"); lastUpdateMs.remove(it) }
+        prefs.apply()
+    }
+
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        WidgetUpdateScheduler.cancel(context)
-        WidgetUpdateScheduler.cancelScreenOnUpdate(context)
-        WidgetUpdateScheduler.cancelWatchdog(context)
+        val manager = AppWidgetManager.getInstance(context)
+        if (ALL_WIDGET_CLASSES.none { manager.getAppWidgetIds(android.content.ComponentName(context, it)).isNotEmpty() }) {
+            WidgetUpdateScheduler.cancel(context)
+            WidgetUpdateScheduler.cancelScreenOnUpdate(context)
+            WidgetUpdateScheduler.cancelWatchdog(context)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        // Show immediate feedback when the user manually taps a refresh button.
-        // Scheduled silent updates use ACTION_SCHEDULED_UPDATE, not ACTION_APPWIDGET_UPDATE,
-        // so this toast only fires for deliberate user taps.
-        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE &&
-            intent.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS)) {
-            android.widget.Toast.makeText(context, "Refreshing…", android.widget.Toast.LENGTH_SHORT).show()
-        }
-
         // Fired when the user dismisses the lock screen — refresh immediately and, if
         // Screen-on Refresh is enabled, kick off the fast self-scheduling loop.
         if (intent.action == Intent.ACTION_USER_PRESENT) {
@@ -211,15 +213,12 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         Log.d(TAG, "onUpdate called for widget IDs: ${appWidgetIds.joinToString()}")
-        // Release the goAsync() ANR watchdog immediately so Android doesn't show
-        // "not responding" on boot when location + DB initialisation can take >10 s.
-        // The actual update continues on an IO thread and pushes RemoteViews normally.
+        // Keep the broadcast alive until the bounded location lookup and render complete.
         val pending = goAsync()
-        pending.finish()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 for (appWidgetId in appWidgetIds) {
-                    updateAppWidget(context, appWidgetManager, appWidgetId)
+                    updateAppWidget(context, appWidgetManager, appWidgetId, forceUpdate = true)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onUpdate widget update failed", e)
@@ -249,6 +248,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onUpdate: scheduler restart failed", e)
+            } finally {
+                pending.finish()
             }
         }
     }
@@ -276,6 +277,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private val lastUpdateMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+        private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
         private const val MIN_UPDATE_INTERVAL_MS = 5_000L
 
         val ALL_WIDGET_CLASSES = listOf(
@@ -305,6 +307,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 Log.d(TAG, "Debouncing widget update for id=$appWidgetId")
                 return
             }
+            if (!inFlight.add(appWidgetId)) return
+            try {
             lastUpdateMs[appWidgetId] = now
             val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
             val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
@@ -341,6 +345,22 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             } else {
                 updateAsScrollableList(context, appWidgetManager, appWidgetId, minWidthDp)
             }
+            } finally {
+                inFlight.remove(appWidgetId)
+            }
+        }
+
+        private fun publish(context: Context, manager: AppWidgetManager, id: Int, views: RemoteViews, rendered: Boolean) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (rendered) {
+                manager.updateAppWidget(id, views)
+                prefs.edit().putBoolean("rendered_$id", true).apply()
+            } else if (!prefs.getBoolean("rendered_$id", false) ||
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                val placeholder = RemoteViews(context.packageName, R.layout.widget_waiting_for_location)
+                placeholder.setOnClickPendingIntent(R.id.widget_waiting_root, buildLaunchAppPi(context, id))
+                manager.updateAppWidget(id, placeholder)
+            }
         }
 
         @RequiresApi(Build.VERSION_CODES.S)
@@ -360,7 +380,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             // Reserve 20dp for the refresh button at the top
             val iconCount = ((minHeightDp - 24) / 50).coerceIn(1, 14)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -373,7 +393,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, WidgetListR.id.narrow_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     val profileRepo = ep.locationProfileRepository()
                     val matchedProfile = if (location != null) {
@@ -395,6 +415,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val nearestBranches = if (location != null) {
                             branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                         } else emptyMap()
+                        if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                         val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                      else NearbyBranchFinder.Region.UNKNOWN
                         val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -430,11 +451,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                         views.addView(WidgetListR.id.narrow_icons_container, item)
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build narrow column widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun updateAs1x1(
@@ -456,7 +479,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.icon_1x1_root, launchPi)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -469,7 +492,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, R.id.icon_1x1_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Profile-aware: show first app of matched profile, else nearest app
                     val profileRepo = ep.locationProfileRepository()
@@ -490,6 +513,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val nearestBranches = if (location != null) {
                             branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                         } else emptyMap()
+                        if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                         val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                      else NearbyBranchFinder.Region.UNKNOWN
                         val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -521,11 +545,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     } else {
                         // pkg is null, do nothing
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to load icon for 1x1 widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun updateAsScrollableList(
@@ -619,7 +645,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(WidgetListR.id.settings_icon, settingsPendingIntent)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java
@@ -632,7 +658,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
 
                     val prefs = settings.getCurrentPreferences()
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
                     Log.d(TAG, "Location result: $location")
                     val branchFinder = ep.nearbyBranchFinder()
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
@@ -686,8 +712,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         }
                         addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
                         Log.d(TAG, "Profile page built: ${pageItems.size} items for widget $appWidgetId")
-                        appWidgetManager.updateAppWidget(appWidgetId, views)
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     // Resolve nearest real branch coordinates from Overpass (OSM).
@@ -695,6 +720,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val widgetOffline = branchFinder.fetchState.value.isOffline
                     if (widgetOffline) {
                         views.setTextViewText(WidgetListR.id.tv_page_indicator, "Offline")
@@ -716,7 +742,6 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     }.sortedBy { it.second }
                         .let { if (location != null) it.filter { it.second <= prefs.searchRadiusMeters } else it }
 
-                    icons.preloadIcons(allItems.map { it.first.packageName })
 
                     // Pagination: rows fit on screen × column count
                     val effectivePageSize = rowsPerColumn(minHeightDp) * columnCount
@@ -724,9 +749,10 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     val widgetPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     var currentPage = widgetPrefs.getInt("page_$appWidgetId", 0).coerceIn(0, totalPages - 1)
                     val pageItems = allItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                    icons.preloadIcons(pageItems.map { it.first.packageName })
 
                     setPaginationButtons(context, views, appWidgetId, currentPage, totalPages)
-                    views.setTextViewText(WidgetListR.id.tv_page_indicator, "${currentPage + 1}/$totalPages")
+                    views.setTextViewText(WidgetListR.id.tv_page_indicator, if (allItems.isEmpty()) "No apps nearby" else "${currentPage + 1}/$totalPages")
 
                     // Build items for current page
                     views.removeAllViews(WidgetListR.id.items_container)
@@ -738,15 +764,17 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     }
                     addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
                     Log.d(TAG, "addView page $currentPage/$totalPages built: ${pageItems.size} items for widget $appWidgetId")
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build addView items", e)
+                    false
                 }
             }
 
             if (transparentBgEarly) {
                 applyTransparentBackground(views, WidgetListR.id.widget_root)
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         // ── Nano mode (≤130dp wide): single closest business ──────────────────────────
@@ -773,7 +801,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(WidgetListR.id.nano_refresh, refreshPi)
             views.setOnClickPendingIntent(WidgetListR.id.nano_settings, buildLaunchAppPi(context, appWidgetId))
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -786,7 +814,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, WidgetListR.id.nano_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Check if at a saved profile location — if so, show that profile's first app.
                     val profileRepo = ep.locationProfileRepository()
@@ -828,13 +856,14 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setOnClickPendingIntent(WidgetListR.id.nano_root,
                             PendingIntent.getBroadcast(context, appWidgetId * 1000, clickIntent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     val branchFinder = ep.nearbyBranchFinder()
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                  else NearbyBranchFinder.Region.UNKNOWN
                     val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -876,11 +905,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(WidgetListR.id.nano_business_name, "No businesses")
                         views.setTextViewText(WidgetListR.id.nano_distance, "")
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build nano widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         // ── Strip mode (131–260dp wide or short): 3 closest businesses ────────────
@@ -923,7 +954,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 }
             } else rowsPerColumnStrip(minHeightDp)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -937,7 +968,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, rootId)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Check if at a saved profile location — if so, show that profile's apps.
                     val profileRepo = ep.locationProfileRepository()
@@ -981,13 +1012,14 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                             }
                             views.setTextViewText(WidgetListR.id.strip_page_indicator, "")
                         }
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     val branchFinder = ep.nearbyBranchFinder()
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                  else NearbyBranchFinder.Region.UNKNOWN
                     val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -1026,11 +1058,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(WidgetListR.id.strip_page_indicator,
                             if (sorted.isEmpty()) "No businesses nearby" else "")
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build strip widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun makeStripItem(

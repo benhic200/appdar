@@ -161,7 +161,6 @@ class NearbyAppsViewModel @Inject constructor(
                 // holds the mutex, this call waits then cache-hits — no duplicate request.
                 // No timeout here — the download can take several minutes on first boot and
                 // must be allowed to complete.
-                nearbyBranchFinder.markLoading()
                 val nearestBranches = nearbyBranchFinder.findNearestBranches(
                     currentLocation.latitude, currentLocation.longitude
                 )

@@ -92,22 +92,20 @@ class SettingsViewModel @Inject constructor(
     fun updateRegionPreference(pref: RegionPreference) {
         viewModelScope.launch {
             settingsRepository.updateRegionPreference(pref)
-            nearbyBranchFinder.clearCache()
         }
     }
 
-    /** Saves the new region and wipes the branch DB so the Dashboard does a fresh foreground download. */
+    /** Saves the new region; previously downloaded countries remain cached. */
     fun confirmRegionChange(pref: RegionPreference) {
         viewModelScope.launch {
             settingsRepository.updateRegionPreference(pref)
-            nearbyBranchFinder.clearCacheAndWipeDb()
         }
     }
 
-    /** Wipes the local branch DB and TTL so the next Dashboard open does a full foreground re-download. */
+    /** Marks data stale so the next Dashboard refresh downloads a replacement. */
     fun forceRedownloadBranchData() {
         viewModelScope.launch {
-            nearbyBranchFinder.clearCacheAndWipeDb()
+            nearbyBranchFinder.clearCache()
         }
     }
 }

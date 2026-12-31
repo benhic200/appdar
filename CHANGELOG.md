@@ -1,3 +1,11 @@
+# 1.190 — GrapheneOS reliability and regional starter packs
+
+- Native Android location with optional Google Play resolution and bounded cached fallback.
+- Preserve widget content on transient errors; resume dashboard refresh automatically.
+- One APK can include compressed UK/US/AU/NZ branch packs; regional data replacements are transactional and retain the existing 30-day lifetime.
+- Android 17 (API 37) toolchain migration; retain minSdk 24 and the existing application ID.
+- Add build workflow and regional pack generator/tests. Physical-device regression testing is still required.
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
