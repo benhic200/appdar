@@ -15,8 +15,8 @@ class BootReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
                 val mgr = AppWidgetManager.getInstance(context)
-                val provider = ComponentName(context, NearbyAppsWidgetProvider::class.java)
-                if (mgr.getAppWidgetIds(provider).isNotEmpty()) {
+                if (NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any { mgr.getAppWidgetIds(ComponentName(context, it)).isNotEmpty() }) {
+                    WidgetUpdateScheduler.triggerNow(context)
                     WidgetUpdateScheduler.schedule(context)
                     WidgetUpdateScheduler.scheduleWatchdog(context)
                 }

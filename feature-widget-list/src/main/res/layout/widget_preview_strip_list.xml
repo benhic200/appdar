@@ -3,7 +3,7 @@
     Static preview layout for the Strip List (3×5) widget shown in the picker (android:previewLayout, API 31+).
     Displays 5 icon + name rows stacked vertically to match the actual widget appearance.
     Hardcoded sample data — never receives RemoteViews updates.
-    Must not use Space, GridLayout, or ?android:attr/ theme references.
+    Use only RemoteViews-supported classes (including TextView for dividers); no plain View or theme references.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -54,7 +54,7 @@
             android:maxLines="1" />
     </LinearLayout>
 
-    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" />
+    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" android:importantForAccessibility="no" />
 
     <!-- Row 2: Tesco, 340 m -->
     <LinearLayout
@@ -98,7 +98,7 @@
             android:maxLines="1" />
     </LinearLayout>
 
-    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" />
+    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" android:importantForAccessibility="no" />
 
     <!-- Row 3: McDonald's, 0.5 km -->
     <LinearLayout
@@ -142,7 +142,7 @@
             android:maxLines="1" />
     </LinearLayout>
 
-    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" />
+    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" android:importantForAccessibility="no" />
 
     <!-- Row 4: Starbucks, 0.8 km -->
     <LinearLayout
@@ -186,7 +186,7 @@
             android:maxLines="1" />
     </LinearLayout>
 
-    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" />
+    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:background="#33FFFFFF" android:importantForAccessibility="no" />
 
     <!-- Row 5: KFC, 1.2 km (not installed — dimmed) -->
     <LinearLayout

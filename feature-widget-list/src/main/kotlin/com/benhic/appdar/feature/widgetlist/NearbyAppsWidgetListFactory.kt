@@ -100,7 +100,7 @@ internal class NearbyAppsWidgetListFactory(
     override fun onDestroy() {
         Log.d(TAG, "Widget list factory destroyed for widget $appWidgetId")
         // Clean up resources
-        iconLoader.clearCache()
+        if (::iconLoader.isInitialized) iconLoader.clearCache()
     }
 
     override fun getCount(): Int {
@@ -201,6 +201,7 @@ internal class NearbyAppsWidgetListFactory(
                 } catch (e: Exception) {
                     Log.e(TAG, "Exception in getCurrentLocation() with timeout", e)
                 }
+                if (currentLocation == null && businessItems.isNotEmpty()) return@runBlocking
                 if (currentLocation == null) {
                     Log.w(TAG, "Location is null after timeout, distance calculations will fallback to geofence radius")
                 } else {
@@ -328,7 +329,7 @@ internal class NearbyAppsWidgetListFactory(
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load business items", e)
-                businessItems = emptyList()
+                // Preserve the last successful dataset on transient failures.
             }
         }
     }

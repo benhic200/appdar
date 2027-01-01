@@ -1,13 +1,17 @@
 plugins {
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.dagger.hilt)
     alias(libs.plugins.ksp)
-    id("com.google.gms.google-services")
-    id("com.google.firebase.crashlytics")
 }
 
 import java.util.Properties
+
+// Local/debug builds without private Firebase configuration remain buildable.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+}
 
 android {
     namespace = "com.benhic.appdar"
@@ -17,8 +21,8 @@ android {
         applicationId = "com.benhic.appdar"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 189
-        versionName = "1.189"
+        versionCode = 200
+        versionName = "1.200"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -33,10 +37,11 @@ android {
             if (keystorePropertiesFile.exists()) {
                 keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
             }
-            storeFile = file(keystoreProperties.getProperty("storeFile") ?: "../upload-keystore.jks")
-            storePassword = keystoreProperties.getProperty("storePassword") ?: ""
-            keyAlias = keystoreProperties.getProperty("keyAlias") ?: ""
-            keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""
+            // CI release signing is opt-in via a protected environment. Local signing remains unchanged.
+            storeFile = file(System.getenv("APPDAR_KEYSTORE_PATH") ?: keystoreProperties.getProperty("storeFile") ?: "../upload-keystore.jks")
+            storePassword = System.getenv("APPDAR_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword") ?: ""
+            keyAlias = System.getenv("APPDAR_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias") ?: ""
+            keyPassword = System.getenv("APPDAR_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: ""
         }
     }
 
@@ -57,16 +62,11 @@ buildTypes {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-    
+
     buildFeatures {
         compose = true
     }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
-    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -93,6 +93,7 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

@@ -5,10 +5,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -53,19 +51,7 @@ class GeofencingForegroundService : Service() {
 
     private var locationManager: LocationManager? = null
     private var lastKnownLocation: Location? = null
-    private var lastUnlockUpdateMs = 0L
-
-    // Fires when the user unlocks the screen — triggers an immediate widget refresh
-    private val unlockReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_USER_PRESENT) return
-            val now = System.currentTimeMillis()
-            if (now - lastUnlockUpdateMs < 60_000L) return  // max once per minute
-            lastUnlockUpdateMs = now
-            Log.d(TAG, "Screen unlocked — triggering widget refresh")
-            sendBroadcast(Intent(ACTION_SCHEDULED_UPDATE).apply { setPackage(packageName) })
-        }
-    }
+    private var monitoringStarted = false
 
     private val locationListener = LocationListener { location ->
         val last = lastKnownLocation
@@ -94,14 +80,15 @@ class GeofencingForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startLocationMonitoring()
-        registerReceiver(unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+        if (!monitoringStarted) {
+            startLocationMonitoring()
+            monitoringStarted = true
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         locationManager?.removeUpdates(locationListener)
-        try { unregisterReceiver(unlockReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
 

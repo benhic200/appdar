@@ -27,8 +27,39 @@ class NearbyAppsApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        startGeofencingIfPermitted()
+        try {
+            startGeofencingIfPermitted()
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional Play Services geofencing unavailable", e)
+        }
         ensureWidgetSchedulerRunning()
+        ContextCompat.registerReceiver(
+            this,
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: android.content.Intent) {
+                    when (intent.action) {
+                        android.content.Intent.ACTION_SCREEN_OFF ->
+                            NearbyAppsWidgetProvider.onDeviceScreenOff(context)
+                        android.content.Intent.ACTION_SCREEN_ON ->
+                            NearbyAppsWidgetProvider.onDeviceScreenOn(context)
+                        android.content.Intent.ACTION_USER_PRESENT -> {
+                            NearbyAppsWidgetProvider.returnScrollableWidgetsToTop(context, "USER_PRESENT runtime receiver")
+                            val mgr = AppWidgetManager.getInstance(context)
+                            if (NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any {
+                                mgr.getAppWidgetIds(ComponentName(context, it)).isNotEmpty()
+                            }) WidgetUpdateScheduler.triggerNow(context)
+                        }
+                    }
+                }
+            },
+            android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_USER_PRESENT)
+                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+            },
+            // All three actions are protected system broadcasts. Listen while this process lives.
+            ContextCompat.RECEIVER_EXPORTED
+        )
     }
 
     private fun startGeofencingIfPermitted() {

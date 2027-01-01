@@ -75,7 +75,11 @@ object WidgetUpdateScheduler {
      * redundant renders.
      */
     fun triggerNow(context: Context) {
-        val intent = Intent(ACTION_SCHEDULED_UPDATE).apply { setPackage(context.packageName) }
+        val manager = android.appwidget.AppWidgetManager.getInstance(context)
+        if (NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.none {
+            manager.getAppWidgetIds(android.content.ComponentName(context, it)).isNotEmpty()
+        }) return
+        val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply { action = ACTION_SCHEDULED_UPDATE }
         context.sendBroadcast(intent)
     }
 
@@ -102,7 +106,7 @@ object WidgetUpdateScheduler {
     }
 
     private fun buildPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(ACTION_SCHEDULED_UPDATE).apply { setPackage(context.packageName) }
+        val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply { action = ACTION_SCHEDULED_UPDATE }
         return PendingIntent.getBroadcast(
             context, REQUEST_CODE, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -110,7 +114,7 @@ object WidgetUpdateScheduler {
     }
 
     private fun buildScreenOnPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(ACTION_SCHEDULED_UPDATE).apply { setPackage(context.packageName) }
+        val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply { action = ACTION_SCHEDULED_UPDATE }
         return PendingIntent.getBroadcast(
             context, REQUEST_CODE_SCREEN_ON, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -118,7 +122,7 @@ object WidgetUpdateScheduler {
     }
 
     private fun buildWatchdogPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(ACTION_SCHEDULED_UPDATE).apply { setPackage(context.packageName) }
+        val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply { action = ACTION_SCHEDULED_UPDATE }
         return PendingIntent.getBroadcast(
             context, REQUEST_CODE_WATCHDOG, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

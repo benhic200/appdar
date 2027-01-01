@@ -28,4 +28,4 @@ include(":feature-widget")
 include(":feature-widget-list")
 include(":feature-settings")
 include(":feature-geocoding")
-include(":build-logic")
+// Legacy convention plugin experiments are not used by the application modules.

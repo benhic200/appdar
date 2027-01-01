@@ -1,29 +1,28 @@
 [versions]
-android-gradle-plugin = "8.5.2"
-kotlin = "1.9.24"
-ksp = "1.9.24-1.0.20"
-compileSdk = "35"
+android-gradle-plugin = "9.1.1"
+kotlin = "2.3.20"
+ksp = "2.3.6"
+compileSdk = "36"
 minSdk = "24"
-targetSdk = "35"
+targetSdk = "36"
 material = "1.11.0"
 
 # AndroidX
 core-ktx = "1.13.0"
-lifecycle-runtime-ktx = "2.7.0"
+lifecycle-runtime-ktx = "2.8.7"
 activity-compose = "1.9.0"
 compose-bom = "2024.10.00"
 compose-ui = "1.6.4"
-compose-compiler = "1.5.14"
 
 # Compose
 compose-material3 = "1.2.1"
 compose-ui-tooling = "1.6.4"
 
 # Room
-room = "2.6.1"
+room = "2.8.4"
 
 # Hilt
-hilt = "2.51"
+hilt = "2.59.2"
 hilt-navigation-compose = "1.2.0"
 
 # Play Services
@@ -106,6 +105,8 @@ compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4", versio
 compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version.ref = "compose-ui" }
 
 [plugins]
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 android-application = { id = "com.android.application", version.ref = "android-gradle-plugin" }
 android-library = { id = "com.android.library", version.ref = "android-gradle-plugin" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

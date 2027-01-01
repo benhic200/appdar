@@ -1,3 +1,27 @@
+# 1.200 — GrapheneOS reliability and regional starter packs
+
+### v1.200 development build 10
+- Dedicated 32dp return-to-top icon in the right-hand widget toolbar, matching settings and refresh.
+- One-shot unlock scroll reset uses screen-off/on, user-present and observed keyguard state, persists through widget refresh, and retries after launcher layout attachment.
+- Added widget reset events to the existing local diagnostics. No GPS coordinates or widget IDs are logged.
+
+### v1.200 development build 8
+- Scrollable widgets return to nearest app on unlock, explicit refresh or tapping the app count; routine updates use stable item IDs.
+- First setup reports location acquisition, bundled pack validation/import and database writes separately from network downloads.
+- Settings includes local, bounded map diagnostics with pack availability, cached counts, source, copy and clear controls.
+- Optional manual Play release workflow requires protected environment credentials; PR testing remains unsigned/debug only.
+
+### v1.200 development follow-up
+- First-run download starts after region selection; stable errors and server cooldown feedback instead of repeated retry flashes.
+- Native scrolling on compatible tall list widgets, compact rows and orientation-aware sizing; Xiaomi paginated fallback retained.
+- Development APK includes verified real regional packs from GitHub Actions.
+
+- Native Android location with optional Google Play resolution and bounded cached fallback.
+- Preserve widget content on transient errors; resume dashboard refresh automatically.
+- One APK can include compressed UK/US/AU/NZ branch packs; regional data replacements are transactional and retain the existing 30-day lifetime.
+- Android 16 (API 36) target and modernized toolchain; retain minSdk 24 and the existing application ID. API 37 upgrade deferred until the SDK is available on the build runner.
+- Add build workflow and regional pack generator/tests. Physical-device regression testing is still required.
+
 # Changelog
 
 All notable changes to this project will be documented in this file.

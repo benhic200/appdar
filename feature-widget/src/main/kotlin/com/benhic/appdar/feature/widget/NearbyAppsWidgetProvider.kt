@@ -18,6 +18,7 @@ import com.benhic.appdar.data.local.settings.WidgetTheme
 import com.benhic.appdar.data.repository.BusinessAppRepository
 import com.benhic.appdar.feature.widget.di.WidgetEntryPoint
 import com.benhic.appdar.feature.widgetlist.NearbyAppsWidgetListService
+import com.benhic.appdar.feature.widgetlist.LaunchProxyActivity
 import com.benhic.appdar.feature.widgetlist.WidgetClickReceiver
 import com.benhic.appdar.feature.widgetlist.di.WidgetListEntryPoint
 import com.benhic.appdar.feature.widgetlist.util.AppIconLoader
@@ -30,6 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
+private const val ACTION_SCROLL_TOP = "com.benhic.appdar.ACTION_SCROLL_TOP"
+private const val ACTION_REFRESH_LIST = "com.benhic.appdar.ACTION_REFRESH_LIST"
 private const val ACTION_PAGE_CHANGE = "com.benhic.appdar.ACTION_PAGE_CHANGE"
 private const val EXTRA_WIDGET_ID = "widget_id"
 private const val EXTRA_PAGE_DELTA = "page_delta"
@@ -52,25 +55,45 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         WidgetUpdateScheduler.triggerNow(context) // start immediately, don't wait for first alarm
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it").remove("scroll_layout_$it").remove("unlock_reset_$it"); lastUpdateMs.remove(it) }
+        prefs.apply()
+    }
+
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        WidgetUpdateScheduler.cancel(context)
-        WidgetUpdateScheduler.cancelScreenOnUpdate(context)
-        WidgetUpdateScheduler.cancelWatchdog(context)
+        val manager = AppWidgetManager.getInstance(context)
+        if (ALL_WIDGET_CLASSES.none { manager.getAppWidgetIds(android.content.ComponentName(context, it)).isNotEmpty() }) {
+            WidgetUpdateScheduler.cancel(context)
+            WidgetUpdateScheduler.cancelScreenOnUpdate(context)
+            WidgetUpdateScheduler.cancelWatchdog(context)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        // Show immediate feedback when the user manually taps a refresh button.
-        // Scheduled silent updates use ACTION_SCHEDULED_UPDATE, not ACTION_APPWIDGET_UPDATE,
-        // so this toast only fires for deliberate user taps.
-        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE &&
-            intent.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS)) {
-            android.widget.Toast.makeText(context, "Refreshing…", android.widget.Toast.LENGTH_SHORT).show()
+        // Explicit widget header actions; ordinary scheduler broadcasts never reset scrolling.
+        if (intent.action == ACTION_SCROLL_TOP || intent.action == ACTION_REFRESH_LIST) {
+            val id = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            val manager = AppWidgetManager.getInstance(context)
+            if (manager.getAppWidgetInfo(id)?.provider?.packageName != context.packageName) return
+            if (returnWidgetToTop(context, manager, id)) recordScrollEvent(context, "Manual return-to-top command sent")
+            if (intent.action == ACTION_REFRESH_LIST) {
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try { updateAppWidget(context, manager, id, forceUpdate = true, resetScroll = true) }
+                    catch (e: Exception) { Log.w(TAG, "Manual list refresh failed", e) }
+                    finally { pending.finish() }
+                }
+            }
+            return
         }
-
         // Fired when the user dismisses the lock screen — refresh immediately and, if
         // Screen-on Refresh is enabled, kick off the fast self-scheduling loop.
         if (intent.action == Intent.ACTION_USER_PRESENT) {
+            returnScrollableWidgetsToTop(context, "USER_PRESENT broadcast")
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 val ep = try {
@@ -211,15 +234,12 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         Log.d(TAG, "onUpdate called for widget IDs: ${appWidgetIds.joinToString()}")
-        // Release the goAsync() ANR watchdog immediately so Android doesn't show
-        // "not responding" on boot when location + DB initialisation can take >10 s.
-        // The actual update continues on an IO thread and pushes RemoteViews normally.
+        // Keep the broadcast alive until the bounded location lookup and render complete.
         val pending = goAsync()
-        pending.finish()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 for (appWidgetId in appWidgetIds) {
-                    updateAppWidget(context, appWidgetManager, appWidgetId)
+                    updateAppWidget(context, appWidgetManager, appWidgetId, forceUpdate = true)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onUpdate widget update failed", e)
@@ -249,6 +269,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onUpdate: scheduler restart failed", e)
+            } finally {
+                pending.finish()
             }
         }
     }
@@ -276,6 +298,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private val lastUpdateMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+        private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
         private const val MIN_UPDATE_INTERVAL_MS = 5_000L
 
         val ALL_WIDGET_CLASSES = listOf(
@@ -298,17 +321,28 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
-            forceUpdate: Boolean = false
+            forceUpdate: Boolean = false,
+            resetScroll: Boolean = false
         ) {
             val now = System.currentTimeMillis()
+            // A scheduled update while locked is also a fallback observation if screen broadcasts
+            // were missed while the application process was suspended.
+            if (!isScreenUnlocked(context)) markScrollResetPending(context, appWidgetId)
             if (!forceUpdate && now - (lastUpdateMs[appWidgetId] ?: 0L) < MIN_UPDATE_INTERVAL_MS) {
                 Log.d(TAG, "Debouncing widget update for id=$appWidgetId")
                 return
             }
+            if (!inFlight.add(appWidgetId)) return
+            try {
             lastUpdateMs[appWidgetId] = now
             val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
-            val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
-            val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
+            // The minimum width and height can refer to different orientations.
+            val landscape = context.resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+            val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
+            val minWidthDp = if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minWidth) else minWidth
+            val minHeightDp = if (landscape) minHeight else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minHeight)
             Log.d(TAG, "updateAppWidget id=$appWidgetId minWidth=${minWidthDp}dp minHeight=${minHeightDp}dp")
 
             if (minWidthDp < THRESHOLD_1X1_WIDTH_DP) {
@@ -321,6 +355,19 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manufacturer = Build.MANUFACTURER.lowercase(java.util.Locale.ROOT)
+                val legacyLauncher = manufacturer in setOf("xiaomi", "redmi", "poco")
+                val explicitGrid = appWidgetManager.getAppWidgetInfo(appWidgetId)?.provider?.className ==
+                    NearbyAppsWidgetProviderGrid::class.java.name
+                // Use native scrolling for tall list widgets; preserve explicit grid and MIUI fallback.
+                if (!legacyLauncher && !explicitGrid && minWidthDp > THRESHOLD_NANO_MAX_DP &&
+                    minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP) {
+                    val unlockPending = isScreenUnlocked(context) &&
+                        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("unlock_reset_$appWidgetId", false)
+                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp,
+                        scrollable = true, resetScroll = resetScroll || unlockPending)
+                    return
+                }
                 when {
                     minWidthDp <= THRESHOLD_NANO_MAX_DP ->
                         if (minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP)
@@ -341,6 +388,137 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             } else {
                 updateAsScrollableList(context, appWidgetManager, appWidgetId, minWidthDp)
             }
+            } finally {
+                inFlight.remove(appWidgetId)
+                // Full RemoteViews renders can replace a partial scroll command. Apply the pending
+                // one-shot command again after the launcher attaches the updated collection.
+                schedulePendingReset(context, appWidgetId)
+            }
+        }
+
+        private val scrollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        @Volatile private var lastUnlockResetMs = 0L
+
+        private fun isScreenUnlocked(context: Context): Boolean {
+            val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            return power.isInteractive && !keyguard.isKeyguardLocked
+        }
+
+        private fun scrollableWidgetIds(context: Context): List<Int> {
+            val manager = AppWidgetManager.getInstance(context)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return ALL_WIDGET_CLASSES.flatMap { cls ->
+                manager.getAppWidgetIds(android.content.ComponentName(context, cls)).toList()
+            }.filter { id ->
+                val layout = prefs.getInt("scroll_layout_$id", 0)
+                layout == WidgetListR.layout.widget_nearby_apps_list ||
+                    layout == WidgetListR.layout.widget_nearby_apps_list_dark
+            }
+        }
+
+        private fun markScrollResetPending(context: Context, id: Int) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getInt("scroll_layout_$id", 0) != 0 && !prefs.getBoolean("unlock_reset_$id", false)) {
+                prefs.edit().putBoolean("unlock_reset_$id", true).apply()
+            }
+        }
+
+        fun onDeviceScreenOff(context: Context) {
+            lastUnlockResetMs = 0L
+            val ids = scrollableWidgetIds(context)
+            if (ids.isNotEmpty()) recordScrollEvent(context, "Screen off — unlock reset queued")
+            ids.forEach { markScrollResetPending(context, it) }
+        }
+
+        // SCREEN_ON may precede biometric/PIN unlock. Check a short window only; USER_PRESENT
+        // and normal widget updates cover later unlocks. No repeating alarm or timer while browsing.
+        fun onDeviceScreenOn(context: Context) {
+            val appContext = context.applicationContext
+            val ids = scrollableWidgetIds(appContext)
+            if (ids.isEmpty()) return
+            recordScrollEvent(appContext, "Screen on — checking keyguard")
+            ids.forEach { markScrollResetPending(appContext, it) }
+            fun check(attempt: Int) {
+                if (isScreenUnlocked(appContext)) returnScrollableWidgetsToTop(appContext, "screen-on fallback")
+                else if (attempt < 4) scrollHandler.postDelayed({ check(attempt + 1) }, 750L)
+            }
+            scrollHandler.postDelayed({ check(0) }, 350L)
+        }
+
+        /** Request one reset after unlock, even if an ordinary refresh is rendering at the same time. */
+        fun returnScrollableWidgetsToTop(context: Context, reason: String = "unlock") {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastUnlockResetMs != 0L && now - lastUnlockResetMs < 2500L) return
+            lastUnlockResetMs = now
+            val ids = scrollableWidgetIds(context)
+            if (ids.isEmpty()) return
+            recordScrollEvent(context, "Unlock reset requested ($reason)")
+            ids.forEach { id ->
+                markScrollResetPending(context, id)
+                schedulePendingReset(context, id, 650L)
+            }
+        }
+
+        private fun schedulePendingReset(context: Context, id: Int, delayMs: Long = 350L) {
+            val appContext = context.applicationContext
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("unlock_reset_$id", false)) return
+            scrollHandler.postDelayed({
+                if (!inFlight.contains(id) && isScreenUnlocked(appContext) &&
+                    prefs.getBoolean("unlock_reset_$id", false)) {
+                    val manager = AppWidgetManager.getInstance(appContext)
+                    if (returnWidgetToTop(appContext, manager, id)) {
+                        prefs.edit().remove("unlock_reset_$id").apply()
+                        lastUnlockResetMs = android.os.SystemClock.elapsedRealtime()
+                        recordScrollEvent(appContext, "Automatic return-to-top command sent")
+                    }
+                }
+            }, delayMs)
+        }
+
+        private fun recordScrollEvent(context: Context, message: String) {
+            // Same bounded diagnostic log as map imports. No location or widget IDs recorded.
+            try {
+                val ep = EntryPointAccessors.fromApplication(context.applicationContext, WidgetListEntryPoint::class.java)
+                ep.nearbyBranchFinder().recordWidgetDiagnostic(message)
+            } catch (e: Exception) {
+                Log.d(TAG, "Widget diagnostic unavailable", e)
+            }
+        }
+
+        private fun returnWidgetToTop(context: Context, manager: AppWidgetManager, id: Int): Boolean {
+            val layout = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt("scroll_layout_$id", 0)
+            if (layout != WidgetListR.layout.widget_nearby_apps_list &&
+                layout != WidgetListR.layout.widget_nearby_apps_list_dark) return false
+            return try {
+                val update = RemoteViews(context.packageName, layout)
+                update.setScrollPosition(WidgetListR.id.widget_list, 0)
+                manager.partiallyUpdateAppWidget(id, update)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to reset widget scroll position", e)
+                false
+            }
+        }
+
+        private fun publish(context: Context, manager: AppWidgetManager, id: Int, views: RemoteViews,
+                            rendered: Boolean, scrollLayout: Int? = null) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (rendered) {
+                manager.updateAppWidget(id, views)
+                prefs.edit().putBoolean("rendered_$id", true).apply {
+                    if (scrollLayout != null) putInt("scroll_layout_$id", scrollLayout)
+                    else remove("scroll_layout_$id").remove("unlock_reset_$id")
+                }.apply()
+            } else if (!prefs.getBoolean("rendered_$id", false) ||
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                val placeholder = RemoteViews(context.packageName, R.layout.widget_waiting_for_location)
+                placeholder.setOnClickPendingIntent(R.id.widget_waiting_root, buildLaunchAppPi(context, id))
+                manager.updateAppWidget(id, placeholder)
+                prefs.edit().remove("scroll_layout_$id").remove("unlock_reset_$id").apply()
+            }
         }
 
         @RequiresApi(Build.VERSION_CODES.S)
@@ -360,7 +538,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             // Reserve 20dp for the refresh button at the top
             val iconCount = ((minHeightDp - 24) / 50).coerceIn(1, 14)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -373,7 +551,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, WidgetListR.id.narrow_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     val profileRepo = ep.locationProfileRepository()
                     val matchedProfile = if (location != null) {
@@ -395,6 +573,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val nearestBranches = if (location != null) {
                             branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                         } else emptyMap()
+                        if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                         val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                      else NearbyBranchFinder.Region.UNKNOWN
                         val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -430,11 +609,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                         views.addView(WidgetListR.id.narrow_icons_container, item)
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build narrow column widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun updateAs1x1(
@@ -456,7 +637,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.icon_1x1_root, launchPi)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -469,7 +650,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, R.id.icon_1x1_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Profile-aware: show first app of matched profile, else nearest app
                     val profileRepo = ep.locationProfileRepository()
@@ -490,6 +671,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val nearestBranches = if (location != null) {
                             branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                         } else emptyMap()
+                        if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                         val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                      else NearbyBranchFinder.Region.UNKNOWN
                         val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -521,11 +703,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     } else {
                         // pkg is null, do nothing
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to load icon for 1x1 widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun updateAsScrollableList(
@@ -575,7 +759,9 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             columnCount: Int,
-            minHeightDp: Int = 200
+            minHeightDp: Int = 200,
+            scrollable: Boolean = false,
+            resetScroll: Boolean = false
         ) {
             Log.d(TAG, "updateWithAddView id=$appWidgetId columnCount=$columnCount")
             // Use a LinearLayout-based layout (not ListView). Items are added via addView()
@@ -607,7 +793,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 context, appWidgetId, refreshIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(WidgetListR.id.refresh_icon, refreshPendingIntent)
+            views.setOnClickPendingIntent(WidgetListR.id.refresh_icon,
+                if (scrollable) buildScrollActionPi(context, appWidgetId, ACTION_REFRESH_LIST) else refreshPendingIntent)
 
             val launchAppIntent = context.packageManager
                 .getLaunchIntentForPackage(context.packageName)
@@ -619,7 +806,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(WidgetListR.id.settings_icon, settingsPendingIntent)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java
@@ -632,7 +819,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
 
                     val prefs = settings.getCurrentPreferences()
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
                     Log.d(TAG, "Location result: $location")
                     val branchFinder = ep.nearbyBranchFinder()
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
@@ -667,11 +854,11 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         }
                         icons.preloadIcons(profileItems.map { it.first })
 
-                        val effectivePageSize = rowsPerColumn(minHeightDp) * columnCount
+                        val effectivePageSize = rowsPerColumn(minHeightDp, columnCount) * columnCount
                         val totalPages = maxOf(1, (profileItems.size + effectivePageSize - 1) / effectivePageSize)
                         val widgetPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         val currentPage = widgetPrefs.getInt("page_$appWidgetId", 0).coerceIn(0, totalPages - 1)
-                        val pageItems = profileItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                        val pageItems = if (scrollable) profileItems else profileItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
 
                         setPaginationButtons(context, views, appWidgetId, currentPage, totalPages)
                         views.setTextViewText(WidgetListR.id.tv_page_indicator, "${currentPage + 1}/$totalPages")
@@ -684,10 +871,10 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                             } catch (_: Exception) { pkg }
                             WidgetDisplayItem(pkg, label, "@ ${profileName.substringBefore(" Apps")}", installed)
                         }
-                        addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
+                        if (scrollable) setScrollableItems(context, views, appWidgetId, profileDisplayItems, icons, darkThemeEarly, resetScroll)
+                        else addItemsToContainer(context, views, appWidgetId, columnCount, profileDisplayItems, icons, darkThemeEarly)
                         Log.d(TAG, "Profile page built: ${pageItems.size} items for widget $appWidgetId")
-                        appWidgetManager.updateAppWidget(appWidgetId, views)
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     // Resolve nearest real branch coordinates from Overpass (OSM).
@@ -695,6 +882,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val widgetOffline = branchFinder.fetchState.value.isOffline
                     if (widgetOffline) {
                         views.setTextViewText(WidgetListR.id.tv_page_indicator, "Offline")
@@ -716,17 +904,17 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                     }.sortedBy { it.second }
                         .let { if (location != null) it.filter { it.second <= prefs.searchRadiusMeters } else it }
 
-                    icons.preloadIcons(allItems.map { it.first.packageName })
 
                     // Pagination: rows fit on screen × column count
-                    val effectivePageSize = rowsPerColumn(minHeightDp) * columnCount
+                    val effectivePageSize = rowsPerColumn(minHeightDp, columnCount) * columnCount
                     val totalPages = maxOf(1, (allItems.size + effectivePageSize - 1) / effectivePageSize)
                     val widgetPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     var currentPage = widgetPrefs.getInt("page_$appWidgetId", 0).coerceIn(0, totalPages - 1)
-                    val pageItems = allItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                    val pageItems = if (scrollable) allItems else allItems.drop(currentPage * effectivePageSize).take(effectivePageSize)
+                    icons.preloadIcons(pageItems.map { it.first.packageName })
 
                     setPaginationButtons(context, views, appWidgetId, currentPage, totalPages)
-                    views.setTextViewText(WidgetListR.id.tv_page_indicator, "${currentPage + 1}/$totalPages")
+                    views.setTextViewText(WidgetListR.id.tv_page_indicator, if (allItems.isEmpty()) "No apps nearby" else "${currentPage + 1}/$totalPages")
 
                     // Build items for current page
                     views.removeAllViews(WidgetListR.id.items_container)
@@ -736,17 +924,20 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                                else context.getString(WidgetListR.string.distance_km_format, dist / 1000.0)
                         WidgetDisplayItem(m.packageName, m.businessName, distText, installed)
                     }
-                    addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
+                    if (scrollable) setScrollableItems(context, views, appWidgetId, nearbyDisplayItems, icons, darkThemeEarly, resetScroll)
+                    else addItemsToContainer(context, views, appWidgetId, columnCount, nearbyDisplayItems, icons, darkThemeEarly)
                     Log.d(TAG, "addView page $currentPage/$totalPages built: ${pageItems.size} items for widget $appWidgetId")
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build addView items", e)
+                    false
                 }
             }
 
             if (transparentBgEarly) {
                 applyTransparentBackground(views, WidgetListR.id.widget_root)
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered, if (scrollable) rootLayout else null)
         }
 
         // ── Nano mode (≤130dp wide): single closest business ──────────────────────────
@@ -773,7 +964,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(WidgetListR.id.nano_refresh, refreshPi)
             views.setOnClickPendingIntent(WidgetListR.id.nano_settings, buildLaunchAppPi(context, appWidgetId))
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -786,7 +977,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, WidgetListR.id.nano_root)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Check if at a saved profile location — if so, show that profile's first app.
                     val profileRepo = ep.locationProfileRepository()
@@ -828,13 +1019,14 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setOnClickPendingIntent(WidgetListR.id.nano_root,
                             PendingIntent.getBroadcast(context, appWidgetId * 1000, clickIntent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     val branchFinder = ep.nearbyBranchFinder()
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                  else NearbyBranchFinder.Region.UNKNOWN
                     val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -876,11 +1068,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(WidgetListR.id.nano_business_name, "No businesses")
                         views.setTextViewText(WidgetListR.id.nano_distance, "")
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build nano widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         // ── Strip mode (131–260dp wide or short): 3 closest businesses ────────────
@@ -923,7 +1117,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 }
             } else rowsPerColumnStrip(minHeightDp)
 
-            runBlocking {
+            val rendered = runBlocking {
                 try {
                     val ep = EntryPointAccessors.fromApplication(
                         context.applicationContext, WidgetListEntryPoint::class.java)
@@ -937,7 +1131,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         applyTransparentBackground(views, rootId)
                     }
                     repo.initialize()
-                    val location = withTimeoutOrNull(10000L) { locProvider.getCurrentLocation() }
+                    val location = withTimeoutOrNull(5_000L) { locProvider.getCurrentLocation() } ?: return@runBlocking false
 
                     // Check if at a saved profile location — if so, show that profile's apps.
                     val profileRepo = ep.locationProfileRepository()
@@ -981,13 +1175,14 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                             }
                             views.setTextViewText(WidgetListR.id.strip_page_indicator, "")
                         }
-                        return@runBlocking
+                        return@runBlocking true
                     }
 
                     val branchFinder = ep.nearbyBranchFinder()
                     val nearestBranches = if (location != null) {
                         branchFinder.getLocalNearestBranches(location.latitude, location.longitude)
                     } else emptyMap()
+                    if (nearestBranches.isEmpty() && !branchFinder.hasLocalData(location.latitude, location.longitude)) return@runBlocking false
                     val region = if (location != null) branchFinder.resolveRegion(location.latitude, location.longitude)
                                  else NearbyBranchFinder.Region.UNKNOWN
                     val effectiveRegionName = if (region == NearbyBranchFinder.Region.UNKNOWN) "UK" else region.name
@@ -1026,11 +1221,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(WidgetListR.id.strip_page_indicator,
                             if (sorted.isEmpty()) "No businesses nearby" else "")
                     }
+                    true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to build strip widget", e)
+                    false
                 }
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            publish(context, appWidgetManager, appWidgetId, views, rendered)
         }
 
         private fun makeStripItem(
@@ -1112,9 +1309,69 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setInt(rootViewId, "setBackgroundColor", android.graphics.Color.TRANSPARENT)
         }
 
-        /** How many item-rows fit in a grid widget of [heightDp] dp (header ~40dp, each compact row ~103dp). */
-        private fun rowsPerColumn(heightDp: Int): Int =
-            ((heightDp - 40) / 105).coerceIn(1, 14)
+        /** Static fallback: the horizontal single-column rows are much shorter than grid tiles. */
+        private fun rowsPerColumn(heightDp: Int, columns: Int): Int =
+            ((heightDp - 48) / (if (columns == 1) 64 else 105)).coerceIn(1, 14)
+
+        private fun buildScrollActionPi(context: Context, appWidgetId: Int, actionName: String): PendingIntent {
+            val intent = Intent(context, NearbyAppsWidgetProvider::class.java).apply {
+                action = actionName
+                data = Uri.parse("appdar://widget/$appWidgetId/$actionName")
+                putExtra(EXTRA_WIDGET_ID, appWidgetId)
+            }
+            return PendingIntent.getBroadcast(context, appWidgetId, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.S)
+        private fun setScrollableItems(
+            context: Context, views: RemoteViews, appWidgetId: Int,
+            items: List<WidgetDisplayItem>, icons: AppIconLoader, darkTheme: Boolean,
+            resetScroll: Boolean
+        ) {
+            views.setViewVisibility(WidgetListR.id.items_container, android.view.View.GONE)
+            views.setViewVisibility(WidgetListR.id.widget_list, android.view.View.VISIBLE)
+            views.setViewVisibility(WidgetListR.id.btn_prev_page, android.view.View.GONE)
+            views.setViewVisibility(WidgetListR.id.btn_next_page, android.view.View.GONE)
+            views.setTextViewText(WidgetListR.id.tv_page_indicator,
+                if (items.isEmpty()) "No apps nearby" else "${items.size} apps")
+            views.setViewVisibility(WidgetListR.id.scroll_top_icon, android.view.View.VISIBLE)
+            views.setOnClickPendingIntent(WidgetListR.id.scroll_top_icon,
+                buildScrollActionPi(context, appWidgetId, ACTION_SCROLL_TOP))
+            val template = Intent(context, LaunchProxyActivity::class.java).apply {
+                data = Uri.parse("appdar://widget/$appWidgetId")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            views.setPendingIntentTemplate(WidgetListR.id.widget_list,
+                PendingIntent.getActivity(context, appWidgetId, template,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
+            val collection = RemoteViews.RemoteCollectionItems.Builder()
+            // Stable business IDs let the launcher preserve its visible item during routine updates.
+            val ids = items.map { item ->
+                (item.packageName + "|" + item.label).fold(1125899906842597L) { hash, ch ->
+                    31L * hash + ch.code
+                }
+            }
+            val stable = ids.toSet().size == ids.size
+            items.forEachIndexed { index, item ->
+                val row = RemoteViews(context.packageName,
+                    if (darkTheme) WidgetListR.layout.widget_strip_item_dark else WidgetListR.layout.widget_strip_item)
+                row.setTextViewText(WidgetListR.id.business_name, item.label)
+                row.setTextViewText(WidgetListR.id.distance, item.subtext)
+                row.setImageViewResource(WidgetListR.id.status_dot,
+                    if (item.installed) WidgetListR.drawable.ic_installed_dot else WidgetListR.drawable.ic_uninstalled_dot)
+                // Keep the entire collection inside the RemoteViews IPC budget.
+                val bmp = if (index < 80) icons.getIconBitmap(item.packageName) else null
+                if (bmp != null) row.setImageViewBitmap(WidgetListR.id.app_icon, scaledForWidget(bmp, 32))
+                else row.setImageViewResource(WidgetListR.id.app_icon, android.R.drawable.sym_def_app_icon)
+                row.setOnClickFillInIntent(WidgetListR.id.item_root, Intent().apply {
+                    putExtra(LaunchProxyActivity.EXTRA_PACKAGE_NAME, item.packageName)
+                })
+                collection.addItem(if (stable) ids[index] else index.toLong(), row)
+            }
+            views.setRemoteAdapter(WidgetListR.id.widget_list, collection.setHasStableIds(stable).build())
+            if (resetScroll && items.isNotEmpty()) views.setScrollPosition(WidgetListR.id.widget_list, 0)
+        }
 
         /** How many item-rows fit in a strip widget of [heightDp] dp (header ~30dp, each row ~42dp). */
         private fun rowsPerColumnStrip(heightDp: Int): Int =

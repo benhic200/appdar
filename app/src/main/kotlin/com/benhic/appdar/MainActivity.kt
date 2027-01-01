@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -76,7 +77,6 @@ import androidx.lifecycle.lifecycleScope
 import com.benhic.appdar.R
 import com.benhic.appdar.data.local.profiles.ProfileId
 import com.benhic.appdar.feature.geofencing.GeofenceManager
-import com.benhic.appdar.core.util.BatteryOptimizationHelper
 import com.benhic.appdar.billing.BillingManager
 import com.benhic.appdar.billing.ProManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -109,6 +109,15 @@ enum class PermissionState {
     UNKNOWN, GRANTED, DENIED
 }
 
+data class SetupPermissionStatus(
+    val foreground: Boolean = false,
+    val precise: Boolean = false,
+    val background: Boolean = false,
+    val batteryExempt: Boolean = false,
+    val notifications: Boolean = false,
+    val backgroundOption: String = "Allow all the time"
+)
+
 
 
 @AndroidEntryPoint
@@ -128,18 +137,17 @@ class MainActivity : ComponentActivity() {
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissionsGranted ->
-        Log.d(TAG, "Location permissions granted: $permissionsGranted")
-        // Check if all required permissions are granted
-        val allGranted = permissionsGranted.values.all { it }
-        _permissionState.value = if (allGranted) PermissionState.GRANTED else PermissionState.DENIED
-        if (allGranted) {
-            Toast.makeText(this@MainActivity, "Location permission granted", Toast.LENGTH_SHORT).show()
-            startGeofencingIfReady()
-        } else {
-            Toast.makeText(this@MainActivity, "Location permission denied", Toast.LENGTH_SHORT).show()
-        }
-    }
+    ) { updatePermissionsAfterRequest() }
+
+    private val backgroundPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { updatePermissionsAfterRequest() }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { checkLocationPermission() }
+
+    private val _setupPermissions = mutableStateOf(SetupPermissionStatus())
 
     private val TAG = "MainActivity"
 
@@ -252,6 +260,14 @@ class MainActivity : ComponentActivity() {
             val walkthroughCompleted by _walkthroughCompleted
             val walkthroughState by _walkthroughState
             val dashboardViewModel: DashboardViewModel = hiltViewModel()
+            val foregroundGranted = _setupPermissions.value.foreground
+            var hadForeground by remember { mutableStateOf(foregroundGranted) }
+            LaunchedEffect(foregroundGranted) {
+                if (foregroundGranted && !hadForeground && onboardingComplete) {
+                    dashboardViewModel.refresh(force = true)
+                }
+                hadForeground = foregroundGranted
+            }
 
             MaterialTheme(
                 colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
@@ -276,8 +292,10 @@ class MainActivity : ComponentActivity() {
 
                     if (!onboardingComplete) {
                         OnboardingScreen(
-                            permissionState = _permissionState.value,
+                            permissionStatus = _setupPermissions.value,
                             onRequestPermission = { requestLocationPermission() },
+                            onRequestBackground = { requestBackgroundLocationPermission() },
+                            onRequestNotifications = { requestNotifications() },
                             onOpenAppSettings = { openAppSettings() },
                             onOpenBatterySettings = { openBatterySettings() },
                             onComplete = {
@@ -288,7 +306,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         TabbedAppScreen(
                             repository = repository,
-                            permissionState = _permissionState.value,
+                            permissionStatus = _setupPermissions.value,
                             isPro = _isPro.value,
                             onUpgradeTapped = { billingManager.launchPurchaseFlow(this@MainActivity) },
                             onRestorePurchase = {
@@ -300,6 +318,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onRequestPermission = { requestLocationPermission() },
+                            onRequestBackground = { requestBackgroundLocationPermission() },
+                            onRequestNotifications = { requestNotifications() },
                             onOpenAppSettings = { openAppSettings() },
                             onOpenBatterySettings = { openBatterySettings() },
                             onFinishSetup = { finish() },
@@ -321,31 +341,105 @@ class MainActivity : ComponentActivity() {
         startGeofencingIfReady()
     }
 
-    private fun checkLocationPermission() {
-        val allGranted = getRequiredPermissions().all { permission ->
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    override fun onResume() {
+        super.onResume()
+        val wasGranted = _permissionState.value == PermissionState.GRANTED
+        checkLocationPermission()
+        if (!wasGranted && _permissionState.value == PermissionState.GRANTED) startGeofencingIfReady()
+
+        // Android 12+ may reject a service start from Application.onCreate during
+        // a widget-only process restart. Retry from the visible activity.
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED) {
+            val mgr = android.appwidget.AppWidgetManager.getInstance(this)
+            if (com.benhic.appdar.feature.widget.NearbyAppsWidgetProvider.ALL_WIDGET_CLASSES.any {
+                mgr.getAppWidgetIds(android.content.ComponentName(this, it)).isNotEmpty()
+            }) {
+                try {
+                    com.benhic.appdar.core.foreground.GeofencingForegroundService.startIfNeeded(this)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to restart widget location service", e)
+                }
+            }
         }
-        _permissionState.value = if (allGranted) PermissionState.GRANTED else PermissionState.DENIED
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun checkLocationPermission() {
+        val precise = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val foreground = precise || hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val background = foreground && (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+        val exempt = getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(packageName) == true
+        val notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+        val backgroundOption = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            packageManager.backgroundPermissionOptionLabel.toString() else "Allow all the time"
+        _setupPermissions.value = SetupPermissionStatus(
+            foreground, precise, background, exempt, notifications, backgroundOption
+        )
+        _permissionState.value = if (precise && background) PermissionState.GRANTED else PermissionState.DENIED
+    }
+
+    private fun updatePermissionsAfterRequest() {
+        val wasGranted = _permissionState.value == PermissionState.GRANTED
+        checkLocationPermission()
+        if (!wasGranted && _permissionState.value == PermissionState.GRANTED) startGeofencingIfReady()
     }
 
     private fun requestLocationPermission() {
-        Log.d(TAG, "Requesting location permission")
-        // Check if any required permission is denied
-        val deniedPermissions = getRequiredPermissions().filter { permission ->
-            ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
-        }
-        if (deniedPermissions.isEmpty()) {
-            // All permissions already granted
-            Log.d(TAG, "All location permissions already granted")
-            Toast.makeText(this, "Location permission already granted", Toast.LENGTH_SHORT).show()
-            _permissionState.value = PermissionState.GRANTED
+        checkLocationPermission()
+        if (_setupPermissions.value.precise) return
+        // Android 12+ requires fine and coarse to be requested together.
+        // Re-request if appropriate; after a permanent denial, use system settings.
+        val prefs = getSharedPreferences("appdar_prefs", MODE_PRIVATE)
+        val permissions = arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        if (prefs.getBoolean("foreground_location_requested", false) &&
+            permissions.none { ActivityCompat.shouldShowRequestPermissionRationale(this, it) } &&
+            !_setupPermissions.value.foreground) {
+            openAppSettings()
             return
         }
-        Log.d(TAG, "Denied permissions: $deniedPermissions")
-        // Always open app settings when permission is denied (user expectation)
-        Log.d(TAG, "Opening app settings for location permission")
-        Toast.makeText(this, "Opening app settings for location permission", Toast.LENGTH_SHORT).show()
-        openAppSettings()
+        prefs.edit().putBoolean("foreground_location_requested", true).apply()
+        requestPermissionLauncher.launch(permissions)
+    }
+
+    private fun requestBackgroundLocationPermission() {
+        checkLocationPermission()
+        if (!_setupPermissions.value.foreground || _setupPermissions.value.background) return
+        // Android 11+ only grants all-the-time location on the system settings page.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            openAppSettings()
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            val prefs = getSharedPreferences("appdar_prefs", MODE_PRIVATE)
+            if (prefs.getBoolean("background_location_requested", false) &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+                openAppSettings()
+            } else {
+                prefs.edit().putBoolean("background_location_requested", true).apply()
+                backgroundPermissionLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
+        }
+    }
+
+    private fun requestNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            hasPermission(Manifest.permission.POST_NOTIFICATIONS)) return
+        val prefs = getSharedPreferences("appdar_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("notifications_requested", false) &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.POST_NOTIFICATIONS)) {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } else {
+            prefs.edit().putBoolean("notifications_requested", true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun startGeofencingIfReady() {
@@ -369,7 +463,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openBatterySettings() {
-        BatteryOptimizationHelper.openBatteryOptimizationSettings(this)
+        checkLocationPermission()
+        if (_setupPermissions.value.batteryExempt) return
+        // User-initiated, optional exemption for Appdar's location-driven widget.
+        // Some system builds may not expose the direct confirmation dialog.
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.fromParts("package", packageName, null)))
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct battery exemption dialog unavailable", e)
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (fallback: Exception) {
+                Log.w(TAG, "Battery optimisation settings unavailable", fallback)
+                openAppSettings()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -382,11 +491,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TabbedAppScreen(
     repository: BusinessAppRepository,
-    permissionState: PermissionState,
+    permissionStatus: SetupPermissionStatus,
     isPro: Boolean,
     onUpgradeTapped: () -> Unit,
     onRestorePurchase: () -> Unit,
     onRequestPermission: () -> Unit,
+    onRequestBackground: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onFinishSetup: () -> Unit,
@@ -922,8 +1033,10 @@ fun TabbedAppScreen(
                         )
                         HorizontalDivider()
                         SetupContent(
-                            permissionState = permissionState,
+                            permissionStatus = permissionStatus,
                             onRequestPermission = onRequestPermission,
+                            onRequestBackground = onRequestBackground,
+                            onRequestNotifications = onRequestNotifications,
                             onOpenAppSettings = onOpenAppSettings,
                             onOpenBatterySettings = onOpenBatterySettings,
                             onRestorePurchase = onRestorePurchase,
@@ -938,8 +1051,10 @@ fun TabbedAppScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         SetupContent(
-                            permissionState = permissionState,
+                            permissionStatus = permissionStatus,
                             onRequestPermission = onRequestPermission,
+                            onRequestBackground = onRequestBackground,
+                            onRequestNotifications = onRequestNotifications,
                             onOpenAppSettings = onOpenAppSettings,
                             onOpenBatterySettings = onOpenBatterySettings,
                             onRestorePurchase = onRestorePurchase,
@@ -1053,42 +1168,20 @@ private fun AnimatedNavIcon(selected: Boolean, content: @Composable () -> Unit) 
 
 @Composable
 fun SetupContent(
-    permissionState: PermissionState,
+    permissionStatus: SetupPermissionStatus,
     onRequestPermission: () -> Unit,
+    onRequestBackground: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onRestorePurchase: () -> Unit = {},
     onFinishSetup: () -> Unit
 ) {
-    // Location permission
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
-        ) {
-            Text(
-                text = "Location Permission",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            when (permissionState) {
-                PermissionState.GRANTED -> {
-                    Text("✅ Location permission granted (fine + background).")
-                }
-                PermissionState.DENIED -> {
-                    Text("❌ Location permission needed for distance calculation and geofencing.")
-                    Button(
-                        onClick = onRequestPermission,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Grant Location Permission")
-                    }
-                }
-                PermissionState.UNKNOWN -> {
-                    Text("Checking permission…")
-                }
-            }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Location permissions", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            LocationStepContent(permissionStatus, onRequestPermission, onRequestBackground, onOpenAppSettings)
         }
     }
 
@@ -1111,39 +1204,11 @@ fun SetupContent(
         }
     }
 
-    // System settings (MIUI / battery)
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
-        ) {
-            Text(
-                text = "System Settings (MIUI)",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text("On MIUI devices, ensure:")
-            Text("• Autostart permission is enabled")
-            Text("• Battery optimization is turned off")
-            Text("• App is not restricted in background")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onOpenAppSettings,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("App Settings")
-                }
-                OutlinedButton(
-                    onClick = onOpenBatterySettings,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Battery Settings")
-                }
-            }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Background operation", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            BatteryStepContent(permissionStatus, onOpenAppSettings, onOpenBatterySettings, onRequestNotifications)
         }
     }
 
