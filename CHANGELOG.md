@@ -1,3 +1,11 @@
+# 1.201 — Google Play DEX optimisation
+
+- Enable R8 code optimisation, shrinking and obfuscation for release builds.
+- Enable resource shrinking; preserve dynamically selected widget icons.
+- Replace blanket keep rules with targeted rules for widget components, Room, Moshi and saved settings.
+- Verify R8 mapping and DEX size in signed release CI; retain mapping for crash retracing.
+- Keep application ID, database version, minimum SDK, regional packs and existing user data unchanged.
+
 # 1.200 — GrapheneOS reliability and regional starter packs
 
 ### v1.200 development build 10
