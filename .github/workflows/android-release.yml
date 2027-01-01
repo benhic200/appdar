@@ -97,6 +97,25 @@ jobs:
           printf '%s' "$APPDAR_KEYSTORE_BASE64" | base64 --decode > "$APPDAR_KEYSTORE_PATH"
           unset APPDAR_KEYSTORE_BASE64
           bash ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+      - name: Verify R8 optimisation metadata
+        run: |
+          python3 - <<'PY'
+          import re, zipfile
+          from pathlib import Path
+          mapping = Path("app/build/outputs/mapping/release/mapping.txt")
+          assert mapping.is_file() and mapping.stat().st_size > 0, "Missing release R8 mapping"
+          text = mapping.read_text(encoding="utf-8")
+          assert "# compiler: R8" in text, "Expected R8 compiler metadata"
+          classes = re.findall(r"^([^\s]+) -> ([^\s]+):$", text, re.M)
+          renamed = sum(original != obfuscated for original, obfuscated in classes)
+          assert renamed > 0, "No renamed classes in release mapping"
+          print(f"R8 mapping: {renamed:,} renamed classes of {len(classes):,} mapped classes (not the Play Console percentage)")
+          with zipfile.ZipFile("app/build/outputs/bundle/release/app-release.aab") as bundle:
+              assert "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map" in bundle.namelist(), "Missing R8 mapping in AAB"
+              dex = [entry for entry in bundle.infolist() if re.fullmatch(r"[^/]+/dex/classes[0-9]*\.dex", entry.filename)]
+              assert dex, "No DEX files found in AAB"
+              print(f"Total uncompressed DEX: {sum(entry.file_size for entry in dex):,} bytes ({len(dex)} files)")
+          PY
       - name: Verify signed outputs
         run: |
           set -euo pipefail
@@ -110,6 +129,7 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/bundle/release/app-release.aab
             SHA256SUMS.txt
+            app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
