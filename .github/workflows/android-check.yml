@@ -76,7 +76,7 @@ jobs:
         run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Appdar-1.200-debug
+          name: Appdar-1.201-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
