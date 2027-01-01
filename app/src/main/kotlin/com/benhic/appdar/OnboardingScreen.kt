@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.benhic.appdar.data.local.settings.RegionPreference
@@ -45,13 +46,15 @@ private data class OnboardingStep(
 
 @Composable
 fun OnboardingScreen(
-    permissionState: PermissionState,
+    permissionStatus: SetupPermissionStatus,
     onRequestPermission: () -> Unit,
+    onRequestBackground: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onComplete: () -> Unit
 ) {
-    var step by remember { mutableStateOf(0) }
+    var step by rememberSaveable { mutableStateOf(0) }
     val totalSteps = 7
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val dashboardViewModel: DashboardViewModel = hiltViewModel()
@@ -72,13 +75,13 @@ fun OnboardingScreen(
             icon = Icons.Filled.LocationOn,
             title = "Location Access"
         ) {
-            LocationStepContent(permissionState, onRequestPermission, onOpenAppSettings)
+            LocationStepContent(permissionStatus, onRequestPermission, onRequestBackground, onOpenAppSettings)
         },
         OnboardingStep(
             icon = Icons.Filled.Settings,
             title = "Keep Appdar Running"
         ) {
-            BatteryStepContent(onOpenAppSettings, onOpenBatterySettings)
+            BatteryStepContent(permissionStatus, onOpenAppSettings, onOpenBatterySettings, onRequestNotifications)
         },
         OnboardingStep(
             icon = Icons.Filled.LocationOn,
@@ -222,7 +225,11 @@ fun OnboardingScreen(
                     containerColor = MaterialTheme.colorScheme.primary
                 ) else ButtonDefaults.buttonColors()
             ) {
-                Text(if (isLast) "Start Using Appdar" else "Next")
+                Text(when {
+                    isLast -> "Start Using Appdar"
+                    step == 1 && !permissionStatus.foreground -> "Skip for now"
+                    else -> "Next"
+                })
             }
         }
     }
@@ -250,147 +257,119 @@ private fun WelcomeStepContent() {
 }
 
 @Composable
-private fun LocationStepContent(
-    permissionState: PermissionState,
+internal fun LocationStepContent(
+    status: SetupPermissionStatus,
     onRequestPermission: () -> Unit,
+    onRequestBackground: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "Appdar needs your location to calculate distances to nearby businesses and automatically show relevant apps.",
+            "Appdar uses your location to find nearby businesses and show relevant apps.",
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge
         )
-        Spacer(modifier = Modifier.height(20.dp))
-
-        when (permissionState) {
-            PermissionState.GRANTED -> {
-                StatusCard(
-                    granted = true,
-                    title = "Location granted",
-                    body = "Fine + background location are active. The widget can now detect your position."
-                )
+        StatusCard(
+            granted = status.foreground,
+            title = when {
+                status.precise -> "Precise location allowed"
+                status.foreground -> "Approximate location allowed"
+                else -> "Location not yet allowed"
+            },
+            body = when {
+                status.precise -> "Accurate distance calculations are enabled."
+                status.foreground -> "Nearby results may be less accurate. Precise location is recommended for location profiles."
+                else -> "Allow location while using Appdar to find nearby businesses."
             }
-            PermissionState.DENIED -> {
-                StatusCard(
-                    granted = false,
-                    title = "Location not granted",
-                    body = "Tap below to open App Settings → Permissions → Location → set to \"Always\"."
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = onRequestPermission,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Grant Location Permission")
+        )
+        if (!status.precise) {
+            Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
+                Text(if (status.foreground) "Allow precise location" else "Allow location")
+            }
+        }
+        if (status.foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            StatusCard(
+                granted = status.background,
+                title = if (status.background) "Background location allowed" else "Background location not enabled",
+                body = if (status.background) "Appdar can access location when the app is not open."
+                    else "Appdar uses location in the background, even when the app is closed or not in use, to update the nearby-apps widget and location profiles. This is optional; without it, automatic updates may be limited."
+            )
+            if (!status.background) {
+                Button(onClick = onRequestBackground, modifier = Modifier.fillMaxWidth()) {
+                    Text("Allow background location")
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     Text(
-                        text = "Tip: Android 10+ requires setting location to \"Allow all the time\" (not just \"While using\") for background updates.",
+                        "On this version of Android, tap Permissions → Location → \"${status.backgroundOption}\". Then return to Appdar.",
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center
                     )
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Android 12+: If asked to choose between \"Precise\" and \"Approximate\" location, select \"Precise\" for accurate distance calculations.",
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center
-                    )
-                }
             }
-            PermissionState.UNKNOWN -> {
-                AppdarRadarAnimation(Modifier.size(96.dp))
-            }
+        }
+        if (!status.precise || !status.background) {
+            TextButton(onClick = onOpenAppSettings) { Text("Open app permission settings") }
         }
     }
 }
 
 @Composable
-private fun BatteryStepContent(
+internal fun BatteryStepContent(
+    status: SetupPermissionStatus,
     onOpenAppSettings: () -> Unit,
-    onOpenBatterySettings: () -> Unit
+    onOpenBatterySettings: () -> Unit,
+    onRequestNotifications: () -> Unit
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "For the widget to stay fresh, Appdar needs to run in the background. A couple of settings help on most devices.",
+            "Appdar's widget updates in the background. These optional settings can help it stay current.",
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge
         )
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // All devices — battery optimisation
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("All devices — Disable Battery Optimisation", fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Settings → Apps → Appdar → Battery → Unrestricted (or \"No restrictions\")",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(onClick = onOpenBatterySettings, modifier = Modifier.fillMaxWidth()) {
-                    Text("Open Battery Settings")
+        StatusCard(
+            granted = status.batteryExempt,
+            title = if (status.batteryExempt) "Battery optimisation exemption enabled" else "Battery optimisation is active",
+            body = if (status.batteryExempt) "Android allows Appdar to run with fewer power-saving restrictions."
+                else "Allowing unrestricted background operation may improve widget reliability, but may use more battery. You can leave optimisation enabled if you prefer."
+        )
+        if (!status.batteryExempt) {
+            Button(onClick = onOpenBatterySettings, modifier = Modifier.fillMaxWidth()) {
+                Text("Allow background operation")
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            StatusCard(
+                granted = status.notifications,
+                title = if (status.notifications) "Notifications allowed" else "Notifications not enabled",
+                body = "Optional: show Appdar's background location service notification."
+            )
+            if (!status.notifications) {
+                OutlinedButton(onClick = onRequestNotifications, modifier = Modifier.fillMaxWidth()) {
+                    Text("Allow notifications")
                 }
             }
         }
 
-        // Android 13+ notification permission
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Spacer(modifier = Modifier.height(12.dp))
+        val manufacturer = Build.MANUFACTURER.lowercase()
+        val tip = when {
+            manufacturer.contains("xiaomi") || manufacturer.contains("redmi") ->
+                "Enable Autostart for Appdar in your device's app settings."
+            manufacturer.contains("samsung") ->
+                "If updates stop, add Appdar to Never sleeping apps in Battery → Background usage limits."
+            manufacturer.contains("huawei") ->
+                "In Battery → App launch, allow Appdar to run in the background."
+            manufacturer.contains("oneplus") || manufacturer.contains("oppo") || manufacturer.contains("realme") ->
+                "If updates stop, check your device's app battery and startup settings."
+            else -> null
+        }
+        if (tip != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Android 13+ — Allow Notifications", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Android 13 requires you to grant notification permission. " +
-                        "Appdar shows a brief notification during the initial branch data download.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(onClick = onOpenAppSettings, modifier = Modifier.fillMaxWidth()) {
-                        Text("Open App Settings")
-                    }
+                    ManufacturerTip(Build.MANUFACTURER, tip)
+                    TextButton(onClick = onOpenAppSettings) { Text("Open app settings") }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Manufacturer-specific tips
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Manufacturer-specific steps", fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(8.dp))
-                ManufacturerTip(
-                    brand = "Xiaomi / MIUI",
-                    tip = "Settings → Apps → Appdar → Autostart → ON"
-                )
-                ManufacturerTip(
-                    brand = "Samsung / One UI",
-                    tip = "Settings → Device Care → Battery → Background usage limits → Never sleeping apps → add Appdar"
-                )
-                ManufacturerTip(
-                    brand = "Huawei / EMUI",
-                    tip = "Settings → Apps → Appdar → App Launch → Manage manually → enable Auto-launch and Run in background"
-                )
-                ManufacturerTip(
-                    brand = "OnePlus / OxygenOS",
-                    tip = "Settings → Battery → Battery optimisation → All apps → Appdar → Don't optimise"
-                )
-                ManufacturerTip(
-                    brand = "Oppo / Realme / ColorOS",
-                    tip = "Phone Manager → Privacy Permissions → Startup manager → enable Appdar"
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Not sure which applies to you? Open Battery Settings above and search for Appdar.",
-            style = MaterialTheme.typography.bodySmall,
-            textAlign = TextAlign.Center
-        )
     }
 }
 
@@ -463,13 +442,14 @@ private fun DoneStepContent() {
 @Composable
 private fun RegionStepContent(settingsViewModel: SettingsViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var selected by remember { mutableStateOf(RegionPreference.AUTO) }
+    var selected by rememberSaveable { mutableStateOf(RegionPreference.AUTO) }
 
     // Auto-detect from last known location and pre-select the dropdown
     LaunchedEffect(Unit) {
+        if (selected != RegionPreference.AUTO) return@LaunchedEffect
         val lm = context.getSystemService(LocationManager::class.java)
-        val loc = lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            ?: lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+        val loc = runCatching { lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+            ?: runCatching { lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
         if (loc != null) {
             val detected = when {
                 loc.latitude in 49.5..61.0   && loc.longitude in -11.0..2.0     -> RegionPreference.UK
