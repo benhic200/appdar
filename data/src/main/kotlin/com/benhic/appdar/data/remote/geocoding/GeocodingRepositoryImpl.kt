@@ -20,8 +20,10 @@ class GeocodingRepositoryImpl @Inject constructor(
     // In‑memory cache (max 50 entries)
     private val memoryCache = LruCache<String, GeocodedAddress>(50)
 
-    // Moshi instance for JSON parsing (could be injected; we create a simple one inline)
-    private val moshi = com.squareup.moshi.Moshi.Builder().build()
+    // Use the Kotlin adapter for cached JSON as well as Retrofit responses.
+    private val moshi = com.squareup.moshi.Moshi.Builder()
+        .add(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
+        .build()
     private val geocodingResponseAdapter = moshi.adapter(GeocodingResponse::class.java)
 
     override suspend fun geocode(latitude: Double, longitude: Double): GeocodedAddress? {
