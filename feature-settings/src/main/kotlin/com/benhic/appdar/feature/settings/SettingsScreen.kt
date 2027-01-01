@@ -81,7 +81,7 @@ private fun MapDiagnosticsCard(viewModel: SettingsViewModel) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Map data diagnostics", style = MaterialTheme.typography.titleMedium)
-            Text("Check whether a bundled pack was imported or the app downloaded map data. Stored only on this device.",
+            Text("Check whether a bundled pack was imported or downloaded, and review widget scroll-reset events. Stored only on this device.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = {
                 expanded = !expanded

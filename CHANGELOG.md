@@ -1,5 +1,10 @@
 # 1.200 — GrapheneOS reliability and regional starter packs
 
+### v1.200 development build 10
+- Dedicated 32dp return-to-top icon in the right-hand widget toolbar, matching settings and refresh.
+- One-shot unlock scroll reset uses screen-off/on, user-present and observed keyguard state, persists through widget refresh, and retries after launcher layout attachment.
+- Added widget reset events to the existing local diagnostics. No GPS coordinates or widget IDs are logged.
+
 ### v1.200 development build 8
 - Scrollable widgets return to nearest app on unlock, explicit refresh or tapping the app count; routine updates use stable item IDs.
 - First setup reports location acquisition, bundled pack validation/import and database writes separately from network downloads.

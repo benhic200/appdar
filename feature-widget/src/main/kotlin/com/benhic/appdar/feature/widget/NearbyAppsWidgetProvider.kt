@@ -58,7 +58,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it").remove("scroll_layout_$it"); lastUpdateMs.remove(it) }
+        appWidgetIds.forEach { prefs.remove("rendered_$it").remove("page_$it").remove("scroll_layout_$it").remove("unlock_reset_$it"); lastUpdateMs.remove(it) }
         prefs.apply()
     }
 
@@ -79,7 +79,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
             val manager = AppWidgetManager.getInstance(context)
             if (manager.getAppWidgetInfo(id)?.provider?.packageName != context.packageName) return
-            returnWidgetToTop(context, manager, id)
+            if (returnWidgetToTop(context, manager, id)) recordScrollEvent(context, "Manual return-to-top command sent")
             if (intent.action == ACTION_REFRESH_LIST) {
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -93,7 +93,7 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
         // Fired when the user dismisses the lock screen — refresh immediately and, if
         // Screen-on Refresh is enabled, kick off the fast self-scheduling loop.
         if (intent.action == Intent.ACTION_USER_PRESENT) {
-            returnScrollableWidgetsToTop(context)
+            returnScrollableWidgetsToTop(context, "USER_PRESENT broadcast")
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 val ep = try {
@@ -325,6 +325,9 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             resetScroll: Boolean = false
         ) {
             val now = System.currentTimeMillis()
+            // A scheduled update while locked is also a fallback observation if screen broadcasts
+            // were missed while the application process was suspended.
+            if (!isScreenUnlocked(context)) markScrollResetPending(context, appWidgetId)
             if (!forceUpdate && now - (lastUpdateMs[appWidgetId] ?: 0L) < MIN_UPDATE_INTERVAL_MS) {
                 Log.d(TAG, "Debouncing widget update for id=$appWidgetId")
                 return
@@ -359,7 +362,10 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 // Use native scrolling for tall list widgets; preserve explicit grid and MIUI fallback.
                 if (!legacyLauncher && !explicitGrid && minWidthDp > THRESHOLD_NANO_MAX_DP &&
                     minHeightDp >= THRESHOLD_STRIP_HEIGHT_DP) {
-                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp, scrollable = true, resetScroll = resetScroll)
+                    val unlockPending = isScreenUnlocked(context) &&
+                        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("unlock_reset_$appWidgetId", false)
+                    updateWithRemoteCollectionItems(context, appWidgetManager, appWidgetId, 1, minHeightDp,
+                        scrollable = true, resetScroll = resetScroll || unlockPending)
                     return
                 }
                 when {
@@ -384,30 +390,116 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             }
             } finally {
                 inFlight.remove(appWidgetId)
+                // Full RemoteViews renders can replace a partial scroll command. Apply the pending
+                // one-shot command again after the launcher attaches the updated collection.
+                schedulePendingReset(context, appWidgetId)
             }
         }
 
-        /** Reset only existing, successfully rendered collection widgets, without location/network work. */
-        fun returnScrollableWidgetsToTop(context: Context) {
+        private val scrollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        @Volatile private var lastUnlockResetMs = 0L
+
+        private fun isScreenUnlocked(context: Context): Boolean {
+            val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            return power.isInteractive && !keyguard.isKeyguardLocked
+        }
+
+        private fun scrollableWidgetIds(context: Context): List<Int> {
             val manager = AppWidgetManager.getInstance(context)
-            ALL_WIDGET_CLASSES.forEach { cls ->
-                manager.getAppWidgetIds(android.content.ComponentName(context, cls)).forEach { id ->
-                    returnWidgetToTop(context, manager, id)
-                }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return ALL_WIDGET_CLASSES.flatMap { cls ->
+                manager.getAppWidgetIds(android.content.ComponentName(context, cls)).toList()
+            }.filter { id ->
+                val layout = prefs.getInt("scroll_layout_$id", 0)
+                layout == WidgetListR.layout.widget_nearby_apps_list ||
+                    layout == WidgetListR.layout.widget_nearby_apps_list_dark
             }
         }
 
-        private fun returnWidgetToTop(context: Context, manager: AppWidgetManager, id: Int) {
+        private fun markScrollResetPending(context: Context, id: Int) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getInt("scroll_layout_$id", 0) != 0 && !prefs.getBoolean("unlock_reset_$id", false)) {
+                prefs.edit().putBoolean("unlock_reset_$id", true).apply()
+            }
+        }
+
+        fun onDeviceScreenOff(context: Context) {
+            lastUnlockResetMs = 0L
+            val ids = scrollableWidgetIds(context)
+            if (ids.isNotEmpty()) recordScrollEvent(context, "Screen off — unlock reset queued")
+            ids.forEach { markScrollResetPending(context, it) }
+        }
+
+        // SCREEN_ON may precede biometric/PIN unlock. Check a short window only; USER_PRESENT
+        // and normal widget updates cover later unlocks. No repeating alarm or timer while browsing.
+        fun onDeviceScreenOn(context: Context) {
+            val appContext = context.applicationContext
+            val ids = scrollableWidgetIds(appContext)
+            if (ids.isEmpty()) return
+            recordScrollEvent(appContext, "Screen on — checking keyguard")
+            ids.forEach { markScrollResetPending(appContext, it) }
+            fun check(attempt: Int) {
+                if (isScreenUnlocked(appContext)) returnScrollableWidgetsToTop(appContext, "screen-on fallback")
+                else if (attempt < 4) scrollHandler.postDelayed({ check(attempt + 1) }, 750L)
+            }
+            scrollHandler.postDelayed({ check(0) }, 350L)
+        }
+
+        /** Request one reset after unlock, even if an ordinary refresh is rendering at the same time. */
+        fun returnScrollableWidgetsToTop(context: Context, reason: String = "unlock") {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastUnlockResetMs != 0L && now - lastUnlockResetMs < 2500L) return
+            lastUnlockResetMs = now
+            val ids = scrollableWidgetIds(context)
+            if (ids.isEmpty()) return
+            recordScrollEvent(context, "Unlock reset requested ($reason)")
+            ids.forEach { id ->
+                markScrollResetPending(context, id)
+                schedulePendingReset(context, id, 650L)
+            }
+        }
+
+        private fun schedulePendingReset(context: Context, id: Int, delayMs: Long = 350L) {
+            val appContext = context.applicationContext
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("unlock_reset_$id", false)) return
+            scrollHandler.postDelayed({
+                if (!inFlight.contains(id) && isScreenUnlocked(appContext) &&
+                    prefs.getBoolean("unlock_reset_$id", false)) {
+                    val manager = AppWidgetManager.getInstance(appContext)
+                    if (returnWidgetToTop(appContext, manager, id)) {
+                        prefs.edit().remove("unlock_reset_$id").apply()
+                        lastUnlockResetMs = android.os.SystemClock.elapsedRealtime()
+                        recordScrollEvent(appContext, "Automatic return-to-top command sent")
+                    }
+                }
+            }, delayMs)
+        }
+
+        private fun recordScrollEvent(context: Context, message: String) {
+            // Same bounded diagnostic log as map imports. No location or widget IDs recorded.
+            try {
+                val ep = EntryPointAccessors.fromApplication(context.applicationContext, WidgetListEntryPoint::class.java)
+                ep.nearbyBranchFinder().recordWidgetDiagnostic(message)
+            } catch (e: Exception) {
+                Log.d(TAG, "Widget diagnostic unavailable", e)
+            }
+        }
+
+        private fun returnWidgetToTop(context: Context, manager: AppWidgetManager, id: Int): Boolean {
             val layout = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getInt("scroll_layout_$id", 0)
             if (layout != WidgetListR.layout.widget_nearby_apps_list &&
-                layout != WidgetListR.layout.widget_nearby_apps_list_dark) return
-            try {
+                layout != WidgetListR.layout.widget_nearby_apps_list_dark) return false
+            return try {
                 val update = RemoteViews(context.packageName, layout)
                 update.setScrollPosition(WidgetListR.id.widget_list, 0)
                 manager.partiallyUpdateAppWidget(id, update)
+                true
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to reset widget scroll position", e)
+                false
             }
         }
 
@@ -418,14 +510,14 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 manager.updateAppWidget(id, views)
                 prefs.edit().putBoolean("rendered_$id", true).apply {
                     if (scrollLayout != null) putInt("scroll_layout_$id", scrollLayout)
-                    else remove("scroll_layout_$id")
+                    else remove("scroll_layout_$id").remove("unlock_reset_$id")
                 }.apply()
             } else if (!prefs.getBoolean("rendered_$id", false) ||
                 androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 val placeholder = RemoteViews(context.packageName, R.layout.widget_waiting_for_location)
                 placeholder.setOnClickPendingIntent(R.id.widget_waiting_root, buildLaunchAppPi(context, id))
                 manager.updateAppWidget(id, placeholder)
-                prefs.edit().remove("scroll_layout_$id").apply()
+                prefs.edit().remove("scroll_layout_$id").remove("unlock_reset_$id").apply()
             }
         }
 
@@ -1242,9 +1334,9 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(WidgetListR.id.btn_prev_page, android.view.View.GONE)
             views.setViewVisibility(WidgetListR.id.btn_next_page, android.view.View.GONE)
             views.setTextViewText(WidgetListR.id.tv_page_indicator,
-                if (items.isEmpty()) "No apps nearby" else "${items.size} apps ↑")
-            views.setContentDescription(WidgetListR.id.tv_page_indicator, "Return to nearest app")
-            views.setOnClickPendingIntent(WidgetListR.id.tv_page_indicator,
+                if (items.isEmpty()) "No apps nearby" else "${items.size} apps")
+            views.setViewVisibility(WidgetListR.id.scroll_top_icon, android.view.View.VISIBLE)
+            views.setOnClickPendingIntent(WidgetListR.id.scroll_top_icon,
                 buildScrollActionPi(context, appWidgetId, ACTION_SCROLL_TOP))
             val template = Intent(context, LaunchProxyActivity::class.java).apply {
                 data = Uri.parse("appdar://widget/$appWidgetId")

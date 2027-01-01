@@ -387,6 +387,11 @@ class NearbyBranchFinder @Inject constructor(
         _diagnostics.value = events
     }
 
+    /** Widget events use the same bounded local log, with no widget IDs or coordinates. */
+    fun recordWidgetDiagnostic(message: String) {
+        recordDiagnostic("Widget: $message")
+    }
+
     fun clearDiagnostics() = synchronized(diagnosticLock) {
         diagnosticPrefs.edit().remove("events").apply()
         _diagnostics.value = ""
