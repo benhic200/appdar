@@ -1,3 +1,10 @@
+# 1.202 — Widget app launch reliability
+
+- Route all widget app taps through explicit activity pending intents, including scrollable list templates.
+- Let collection rows delegate taps to the host; keep regular widget item click listeners.
+- Add local diagnostics for widget app taps and launch outcomes without recording package names.
+- Keep R8 optimisation and offline packs unchanged.
+
 # 1.201 — Google Play DEX optimisation
 
 - Enable R8 code optimisation, shrinking and obfuscation for release builds.
