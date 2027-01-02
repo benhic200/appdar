@@ -14,7 +14,7 @@ import com.benhic.appdar.feature.widgetlist.di.WidgetListEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 
 /**
- * All widget app clicks use an explicit activity PendingIntent. Collection rows
+ * Scrollable widget app clicks use an explicit activity PendingIntent. Collection rows
  * supply only a package name via their mutable, component-bound template.
  */
 object WidgetLaunchIntents {
@@ -37,13 +37,6 @@ object WidgetLaunchIntents {
                     ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
                 ).toBundle()
         } else null
-
-    fun forApp(context: Context, widgetId: Int, packageName: String): PendingIntent =
-        PendingIntent.getActivity(
-            context, widgetId, base(context, widgetId, packageName).apply {
-                putExtra(LaunchProxyActivity.EXTRA_PACKAGE_NAME, packageName)
-            }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE, options()
-        )
 
     fun forCollection(context: Context, widgetId: Int): PendingIntent =
         PendingIntent.getActivity(
