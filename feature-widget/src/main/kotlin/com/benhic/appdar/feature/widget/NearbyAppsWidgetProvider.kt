@@ -18,7 +18,7 @@ import com.benhic.appdar.data.local.settings.WidgetTheme
 import com.benhic.appdar.data.repository.BusinessAppRepository
 import com.benhic.appdar.feature.widget.di.WidgetEntryPoint
 import com.benhic.appdar.feature.widgetlist.NearbyAppsWidgetListService
-import com.benhic.appdar.feature.widgetlist.LaunchProxyActivity
+import com.benhic.appdar.feature.widgetlist.WidgetLaunchIntents
 import com.benhic.appdar.feature.widgetlist.WidgetClickReceiver
 import com.benhic.appdar.feature.widgetlist.di.WidgetListEntryPoint
 import com.benhic.appdar.feature.widgetlist.util.AppIconLoader
@@ -731,14 +731,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setEmptyView(WidgetListR.id.widget_list, WidgetListR.id.empty_state)
 
             Log.d(TAG, "Setting pending intent template for widget $appWidgetId")
-            val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
-                setPackage(context.packageName)
-            }
-            val clickPendingIntent = PendingIntent.getBroadcast(
-                context, appWidgetId, clickIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            views.setPendingIntentTemplate(WidgetListR.id.widget_list, clickPendingIntent)
+            views.setPendingIntentTemplate(WidgetListR.id.widget_list,
+                WidgetLaunchIntents.forCollection(context, appWidgetId))
             Log.d(TAG, "Pending intent template set")
 
             val refreshIntent = Intent(context, NearbyAppsWidgetProvider::class.java).apply {
@@ -1338,13 +1332,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(WidgetListR.id.scroll_top_icon, android.view.View.VISIBLE)
             views.setOnClickPendingIntent(WidgetListR.id.scroll_top_icon,
                 buildScrollActionPi(context, appWidgetId, ACTION_SCROLL_TOP))
-            val template = Intent(context, LaunchProxyActivity::class.java).apply {
-                data = Uri.parse("appdar://widget/$appWidgetId")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
             views.setPendingIntentTemplate(WidgetListR.id.widget_list,
-                PendingIntent.getActivity(context, appWidgetId, template,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE))
+                WidgetLaunchIntents.forCollection(context, appWidgetId))
             val collection = RemoteViews.RemoteCollectionItems.Builder()
             // Stable business IDs let the launcher preserve its visible item during routine updates.
             val ids = items.map { item ->
@@ -1364,9 +1353,8 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                 val bmp = if (index < 80) icons.getIconBitmap(item.packageName) else null
                 if (bmp != null) row.setImageViewBitmap(WidgetListR.id.app_icon, scaledForWidget(bmp, 32))
                 else row.setImageViewResource(WidgetListR.id.app_icon, android.R.drawable.sym_def_app_icon)
-                row.setOnClickFillInIntent(WidgetListR.id.item_root, Intent().apply {
-                    putExtra(LaunchProxyActivity.EXTRA_PACKAGE_NAME, item.packageName)
-                })
+                row.setOnClickFillInIntent(WidgetListR.id.item_root,
+                    WidgetLaunchIntents.fillIn(item.packageName))
                 collection.addItem(if (stable) ids[index] else index.toLong(), row)
             }
             views.setRemoteAdapter(WidgetListR.id.widget_list, collection.setHasStableIds(stable).build())

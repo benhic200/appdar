@@ -37,8 +37,7 @@ import kotlinx.coroutines.runBlocking
  * - Setting click intents to launch the corresponding app
  *
  * On API 31+, after loading data the factory calls AppWidgetManager.updateAppWidget()
- * directly with RemoteCollectionItems so each item gets its own setOnClickPendingIntent,
- * bypassing the setPendingIntentTemplate fill-in mechanism which some launchers (MIUI) don't fire.
+ * directly with RemoteCollectionItems using a component-bound activity template and row fill-ins.
  */
 internal class NearbyAppsWidgetListFactory(
     private val context: Context,
@@ -113,12 +112,7 @@ internal class NearbyAppsWidgetListFactory(
         val business = businessItems[position]
         val views = buildItemViews(business)
 
-        // Fill-in: supply the package name for WidgetClickReceiver via the template PendingIntent.
-        // (Used on API < 31 / launchers that properly support the fill-in mechanism.)
-        val fillInIntent = Intent().apply {
-            putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, business.packageName)
-        }
-        views.setOnClickFillInIntent(R.id.item_root, fillInIntent)
+        views.setOnClickFillInIntent(R.id.item_root, WidgetLaunchIntents.fillIn(business.packageName))
 
         return views
     }
@@ -321,9 +315,7 @@ internal class NearbyAppsWidgetListFactory(
                 iconLoader.preloadIcons(businessItems.map { it.packageName })
                 Log.d(TAG, "loadBusinessItems completed successfully, ${businessItems.size} items")
 
-                // API 31+: update the widget directly with RemoteCollectionItems so each item
-                // gets its own PendingIntent. This bypasses the fill-in template mechanism which
-                // some launchers (e.g. MIUI) silently ignore for collection widget item taps.
+                // API 31+: publish a collection with one activity template and per-row fill-ins.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     updateWidgetWithRemoteCollectionItems()
                 }
@@ -342,41 +334,12 @@ internal class NearbyAppsWidgetListFactory(
 
             val mainViews = RemoteViews(context.packageName, R.layout.widget_nearby_apps_scrollable)
 
-            // Build each item with its own direct PendingIntent (no fill-in template needed)
+            mainViews.setPendingIntentTemplate(R.id.widget_list,
+                WidgetLaunchIntents.forCollection(context, appWidgetId))
             val collectionBuilder = RemoteViews.RemoteCollectionItems.Builder()
             for ((idx, business) in businessItems.withIndex()) {
                 val itemViews = buildItemViews(business)
-
-                // Create a direct activity PendingIntent that launches the target app (or Play Store)
-                // This bypasses any broadcast receiver, which MIUI might block for collection widgets.
-                Log.d(TAG, "Creating direct activity PendingIntent for package: ${business.packageName}")
-                val targetIntent = context.packageManager.getLaunchIntentForPackage(business.packageName)
-                val pendingIntent = if (targetIntent != null) {
-                    // App is installed — launch it directly
-                    Log.d(TAG, "App installed, launching directly: ${business.packageName}")
-                    targetIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    PendingIntent.getActivity(
-                        context,
-                        appWidgetId * 1000 + idx,
-                        targetIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                } else {
-                    // App not installed — open Play Store via market:// (direct app) or fallback to web
-                    Log.d(TAG, "App not installed, opening Play Store for: ${business.packageName}")
-                    val playStoreIntent = Intent(Intent.ACTION_VIEW).apply {
-                        data = android.net.Uri.parse("market://details?id=${business.packageName}")
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    PendingIntent.getActivity(
-                        context,
-                        appWidgetId * 1000 + idx,
-                        playStoreIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                }
-                itemViews.setOnClickPendingIntent(R.id.item_root, pendingIntent)
-
+                itemViews.setOnClickFillInIntent(R.id.item_root, WidgetLaunchIntents.fillIn(business.packageName))
                 collectionBuilder.addItem(idx.toLong(), itemViews)
             }
             mainViews.setRemoteAdapter(R.id.widget_list, collectionBuilder.build())
