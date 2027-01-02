@@ -15,7 +15,7 @@
         <!-- Debug broadcast receiver for widget clicks -->
         <receiver
             android:name=".WidgetClickReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.benhic.appdar.ACTION_WIDGET_ITEM_CLICK" />
             </intent-filter>
@@ -24,7 +24,7 @@
         <!-- Trampoline activity: widget items target this to launch apps / Play Store -->
         <activity
             android:name=".LaunchProxyActivity"
-            android:exported="true"
+            android:exported="false"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
