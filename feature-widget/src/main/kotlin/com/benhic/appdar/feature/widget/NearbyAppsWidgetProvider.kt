@@ -19,6 +19,7 @@ import com.benhic.appdar.data.repository.BusinessAppRepository
 import com.benhic.appdar.feature.widget.di.WidgetEntryPoint
 import com.benhic.appdar.feature.widgetlist.NearbyAppsWidgetListService
 import com.benhic.appdar.feature.widgetlist.WidgetLaunchIntents
+import com.benhic.appdar.feature.widgetlist.WidgetClickReceiver
 import com.benhic.appdar.feature.widgetlist.di.WidgetListEntryPoint
 import com.benhic.appdar.feature.widgetlist.util.AppIconLoader
 import com.benhic.appdar.feature.widgetlist.R as WidgetListR
@@ -599,8 +600,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val bmp = icons.getIconBitmap(pkg)
                         if (bmp != null) item.setImageViewBitmap(WidgetListR.id.narrow_app_icon, scaledForWidget(bmp, 80))
                         else item.setImageViewResource(WidgetListR.id.narrow_app_icon, android.R.drawable.sym_def_app_icon)
+                        val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                            setPackage(context.packageName)
+                            putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, pkg)
+                        }
                         item.setOnClickPendingIntent(WidgetListR.id.narrow_icon_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, pkg))
+                            PendingIntent.getBroadcast(context, appWidgetId * 1000 + i, clickIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                         views.addView(WidgetListR.id.narrow_icons_container, item)
                     }
                     true
@@ -687,8 +693,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val bmp = icons.getIconBitmap(pkg)
                         if (bmp != null) views.setImageViewBitmap(R.id.icon_1x1, scaledForWidget(bmp, 120))
                         else views.setImageViewResource(R.id.icon_1x1, android.R.drawable.sym_def_app_icon)
+                        val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                            setPackage(context.packageName)
+                            putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, pkg)
+                        }
                         views.setOnClickPendingIntent(R.id.icon_1x1_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, pkg))
+                            PendingIntent.getBroadcast(context, appWidgetId * 1000, clickIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                     } else {
                         // pkg is null, do nothing
                     }
@@ -995,8 +1006,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val bmp = icons.getIconBitmap(pkg)
                         if (bmp != null) views.setImageViewBitmap(WidgetListR.id.nano_app_icon, scaledForWidget(bmp, 80))
                         else views.setImageViewResource(WidgetListR.id.nano_app_icon, android.R.drawable.sym_def_app_icon)
+                        val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                            setPackage(context.packageName)
+                            putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, pkg)
+                        }
                         views.setOnClickPendingIntent(WidgetListR.id.nano_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, pkg))
+                            PendingIntent.getBroadcast(context, appWidgetId * 1000, clickIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                         return@runBlocking true
                     }
 
@@ -1035,8 +1051,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
                         val bmp = icons.getIconBitmap(m.packageName)
                         if (bmp != null) views.setImageViewBitmap(WidgetListR.id.nano_app_icon, scaledForWidget(bmp, 80))
                         else views.setImageViewResource(WidgetListR.id.nano_app_icon, android.R.drawable.sym_def_app_icon)
+                        val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                            setPackage(context.packageName)
+                            putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, m.packageName)
+                        }
                         views.setOnClickPendingIntent(WidgetListR.id.nano_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, m.packageName))
+                            PendingIntent.getBroadcast(context, appWidgetId * 1000, clickIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                     } else {
                         views.setTextViewText(WidgetListR.id.nano_business_name, "No businesses")
                         views.setTextViewText(WidgetListR.id.nano_distance, "")
@@ -1220,8 +1241,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             val bmp = icons.getIconBitmap(item.packageName)
             if (bmp != null) rv.setImageViewBitmap(WidgetListR.id.app_icon, scaledForWidget(bmp, 60))
             else rv.setImageViewResource(WidgetListR.id.app_icon, android.R.drawable.sym_def_app_icon)
+            val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                setPackage(context.packageName)
+                putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, item.packageName)
+            }
             rv.setOnClickPendingIntent(WidgetListR.id.item_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, item.packageName))
+                PendingIntent.getBroadcast(context, appWidgetId * 1000 + globalIdx, clickIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             return rv
         }
 
@@ -1366,8 +1392,15 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             val bmp = icons.getIconBitmap(item.packageName)
             if (bmp != null) rv.setImageViewBitmap(WidgetListR.id.app_icon, scaledForWidget(bmp, 80))
             else rv.setImageViewResource(WidgetListR.id.app_icon, android.R.drawable.sym_def_app_icon)
-            rv.setOnClickPendingIntent(WidgetListR.id.item_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, item.packageName))
+            val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                setPackage(context.packageName)
+                putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, item.packageName)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context, appWidgetId * 1000 + globalIdx, clickIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            rv.setOnClickPendingIntent(WidgetListR.id.item_root, pi)
             return rv
         }
 
@@ -1391,8 +1424,15 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             val bmp = icons.getIconBitmap(item.packageName)
             if (bmp != null) rv.setImageViewBitmap(WidgetListR.id.compact_app_icon, scaledForWidget(bmp, 80))
             else rv.setImageViewResource(WidgetListR.id.compact_app_icon, android.R.drawable.sym_def_app_icon)
-            rv.setOnClickPendingIntent(WidgetListR.id.compact_item_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, item.packageName))
+            val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                setPackage(context.packageName)
+                putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, item.packageName)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context, appWidgetId * 1000 + globalIdx, clickIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            rv.setOnClickPendingIntent(WidgetListR.id.compact_item_root, pi)
             return rv
         }
 
@@ -1412,8 +1452,13 @@ open class NearbyAppsWidgetProvider : AppWidgetProvider() {
             val bmp = icons.getIconBitmap(item.packageName)
             if (bmp != null) rv.setImageViewBitmap(WidgetListR.id.strip_h_app_icon, scaledForWidget(bmp, 64))
             else rv.setImageViewResource(WidgetListR.id.strip_h_app_icon, android.R.drawable.sym_def_app_icon)
+            val clickIntent = Intent(WidgetClickReceiver.ACTION_WIDGET_ITEM_CLICK).apply {
+                setPackage(context.packageName)
+                putExtra(WidgetClickReceiver.EXTRA_PACKAGE_NAME, item.packageName)
+            }
             rv.setOnClickPendingIntent(WidgetListR.id.strip_h_item_root,
-                            WidgetLaunchIntents.forApp(context, appWidgetId, item.packageName))
+                PendingIntent.getBroadcast(context, appWidgetId * 1000 + globalIdx, clickIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             return rv
         }
 
